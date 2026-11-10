@@ -3,7 +3,7 @@
 import { forwardRef, useEffect, useImperativeHandle, useMemo, useRef, useState } from "react";
 import { buildPaths, buildSyncPaths } from "@/lib/geo";
 import { onEarthTextureReady } from "@/lib/globeShader";
-import { createAudioSession, unlockAudio, type AudioSession } from "@/lib/music";
+import { createAudioSession, renderOfflineTimelineAudio, unlockAudio, type AudioSession } from "@/lib/music";
 import { animationDuration, buildSegs, drawFrame } from "@/lib/render";
 import { frameSize, legAllowed, presentStyle, type ExportFormat, type Project } from "@/lib/types";
 import { getLoadedCountriesSync, loadCountries, type CountryShape } from "@/lib/world";
@@ -423,7 +423,232 @@ export const GlobeStage = forwardRef<GlobeHandle, Props>(function GlobeStage(
       }
 
       const fps = curShown.style.fps;
-      const stream = canvas.captureStream(fps);
+
+      // Prefer deterministic, constant-frame-rate (CFR) WebCodecs MP4/MOV encoding when supported.
+      // This guarantees:
+      // 1. Exact i / fps frame timestamps (e.g. 1,282 frames at 30fps, zero dropped frames even if tab is backgrounded)
+      // 2. Strictly monotonically increasing DTS/PTS (no duplicate timestamps)
+      // 3. Standard limited-range (TV) BT.709 color tagging + fastStart moov atom for Instagram, TikTok, YouTube & QuickTime
+      if (
+        (format === "mp4" || format === "mov") &&
+        typeof window !== "undefined" &&
+        "VideoEncoder" in window &&
+        "VideoFrame" in window
+      ) {
+        try {
+          const { Muxer, ArrayBufferTarget } = await import("mp4-muxer");
+          const w = canvas.width;
+          const h = canvas.height;
+          const totalFrames = Math.max(2, Math.round(total * fps));
+          const frameDurUs = Math.round(1_000_000 / fps);
+
+          const avcCandidates = [
+            "avc1.640028", // High Profile Level 4.0
+            "avc1.64001f", // High Profile Level 3.1
+            "avc1.4d0028", // Main Profile Level 4.0
+            "avc1.4d001f", // Main Profile Level 3.1
+            "avc1.420028", // Baseline Profile Level 4.0
+            "avc1.42001f", // Baseline Profile Level 3.1
+          ];
+
+          let chosenVideoConfig: VideoEncoderConfig | null = null;
+          for (const codec of avcCandidates) {
+            const candidate: VideoEncoderConfig = {
+              codec,
+              width: w,
+              height: h,
+              bitrate: 8_000_000,
+              framerate: fps,
+              latencyMode: "quality",
+            };
+            try {
+              const sup = await VideoEncoder.isConfigSupported(candidate);
+              if (sup.supported) {
+                chosenVideoConfig = sup.config ?? candidate;
+                break;
+              }
+            } catch {
+              /* try next profile */
+            }
+          }
+
+          if (chosenVideoConfig) {
+            const { segs } = buildSegs(curShown, curPaths);
+            let audioBuffer: AudioBuffer | null = null;
+            let audioConfig: AudioEncoderConfig | null = null;
+
+            if (
+              "AudioEncoder" in window &&
+              "AudioData" in window &&
+              (curShown.style.music !== "none" || (curShown.style.soundEffects ?? true))
+            ) {
+              const renderedAudio = await renderOfflineTimelineAudio({
+                music: curShown.style.music,
+                soundEffects: curShown.style.soundEffects ?? true,
+                totalDuration: total,
+                segs,
+                legs: curShown.legs,
+                stops: curShown.stops,
+                sampleRate: 48000,
+              });
+              if (renderedAudio) {
+                const candidateAudio: AudioEncoderConfig = {
+                  codec: "mp4a.40.2",
+                  sampleRate: renderedAudio.sampleRate,
+                  numberOfChannels: renderedAudio.numberOfChannels,
+                  bitrate: 128_000,
+                };
+                try {
+                  const audioSup = await AudioEncoder.isConfigSupported(candidateAudio);
+                  if (audioSup.supported) {
+                    audioBuffer = renderedAudio;
+                    audioConfig = audioSup.config ?? candidateAudio;
+                  }
+                } catch {
+                  /* proceed without audio track if AAC encoder unsupported */
+                }
+              }
+            }
+
+            const target = new ArrayBufferTarget();
+            const muxer = new Muxer({
+              target,
+              video: {
+                codec: "avc",
+                width: w,
+                height: h,
+                frameRate: fps,
+              },
+              ...(audioBuffer && audioConfig
+                ? {
+                    audio: {
+                      codec: "aac",
+                      sampleRate: audioBuffer.sampleRate,
+                      numberOfChannels: audioBuffer.numberOfChannels,
+                    },
+                  }
+                : {}),
+              fastStart: "in-memory",
+              firstTimestampBehavior: "strict",
+            });
+
+            let encoderError: unknown = null;
+            const videoEncoder = new VideoEncoder({
+              output: (chunk, meta) => {
+                if (meta?.decoderConfig) {
+                  // Enforce standard broadcast BT.709 limited-range (TV) color metadata in the MP4 colr box
+                  // so Instagram, QuickTime, and social platforms never reject full-range sRGB tags
+                  meta = {
+                    ...meta,
+                    decoderConfig: {
+                      ...meta.decoderConfig,
+                      colorSpace: {
+                        primaries: "bt709",
+                        transfer: "bt709",
+                        matrix: "bt709",
+                        fullRange: false,
+                      },
+                    },
+                  };
+                }
+                muxer.addVideoChunk(chunk, meta);
+              },
+              error: (err) => {
+                encoderError = err;
+              },
+            });
+            videoEncoder.configure(chosenVideoConfig);
+
+            // Encode offline-rendered stereo audio track first if available
+            if (audioBuffer && audioConfig) {
+              const audioEncoder = new AudioEncoder({
+                output: (chunk, meta) => {
+                  muxer.addAudioChunk(chunk, meta);
+                },
+                error: () => {
+                  /* ignore non-fatal audio encoder errors */
+                },
+              });
+              audioEncoder.configure(audioConfig);
+
+              const sr = audioBuffer.sampleRate;
+              const numCh = audioBuffer.numberOfChannels;
+              const totalSamples = audioBuffer.length;
+              const chunkFrames = 1024;
+              const ch0 = audioBuffer.getChannelData(0);
+              const ch1 = numCh > 1 ? audioBuffer.getChannelData(1) : ch0;
+
+              for (let offset = 0; offset < totalSamples; offset += chunkFrames) {
+                const count = Math.min(chunkFrames, totalSamples - offset);
+                const planar = new Float32Array(count * numCh);
+                planar.set(ch0.subarray(offset, offset + count), 0);
+                if (numCh > 1) {
+                  planar.set(ch1.subarray(offset, offset + count), count);
+                }
+                const timestampUs = Math.round((offset / sr) * 1_000_000);
+                const audioData = new AudioData({
+                  format: "f32-planar",
+                  sampleRate: sr,
+                  numberOfFrames: count,
+                  numberOfChannels: numCh,
+                  timestamp: timestampUs,
+                  data: planar,
+                });
+                audioEncoder.encode(audioData);
+                audioData.close();
+              }
+              await audioEncoder.flush();
+              audioEncoder.close();
+            }
+
+            // Deterministically render and encode every single video frame at i / fps
+            for (let i = 0; i < totalFrames; i++) {
+              if (playId.current !== id || encoderError) break;
+              const t = Math.min(total, i / fps);
+              paint(t, null);
+
+              const timestampUs = Math.round((i * 1_000_000) / fps);
+              const vFrame = new VideoFrame(canvas, {
+                timestamp: timestampUs,
+                duration: frameDurUs,
+              });
+              const isKeyFrame = i % (fps * 2) === 0;
+              videoEncoder.encode(vFrame, { keyFrame: isKeyFrame });
+              vFrame.close();
+
+              // Respect encoder queue backpressure and yield periodically so UI progress bar stays responsive
+              while (videoEncoder.encodeQueueSize > 8 && !encoderError) {
+                await new Promise((r) => setTimeout(r, 4));
+              }
+              if (i % 4 === 0) {
+                await new Promise((r) => setTimeout(r, 0));
+              }
+            }
+
+            if (!encoderError) {
+              await videoEncoder.flush();
+              videoEncoder.close();
+              muxer.finalize();
+              const outputMime = format === "mov" ? "video/quicktime" : "video/mp4";
+              recording.current = false;
+              return new Blob([target.buffer], { type: outputMime });
+            }
+            try {
+              videoEncoder.close();
+            } catch {
+              /* ignore */
+            }
+          }
+        } catch {
+          /* Fall through to MediaRecorder fallback if WebCodecs fails */
+        }
+      }
+
+      // Fallback for WebM, MKV, or browsers without WebCodecs:
+      // Use captureStream(0) + explicit requestFrame() on a fixed interval timer so background tabs still push frames
+      const stream =
+        typeof canvas.captureStream === "function" ? canvas.captureStream(0) : (canvas as HTMLCanvasElement).captureStream(fps);
+      const videoTrack = stream.getVideoTracks()[0] as MediaStreamTrack & { requestFrame?: () => void };
       const audioSession = await createAudioSession({
         music: curShown.style.music,
         soundEffects: curShown.style.soundEffects ?? true,
@@ -477,18 +702,25 @@ export const GlobeStage = forwardRef<GlobeHandle, Props>(function GlobeStage(
       recorder.start(200);
       lastSegKeyRef.current = "";
       const startedAt = performance.now();
+      let lastFrameIdx = -1;
       await new Promise<void>((resolve) => {
-        const tick = (now: number) => {
-          if (playId.current !== id) return resolve();
-          const time = (now - startedAt) / 1000;
-          paint(Math.min(time, total), audioSession);
-          if (time < total) {
-            raf.current = requestAnimationFrame(tick);
-            return;
+        const timer = window.setInterval(() => {
+          if (playId.current !== id) {
+            window.clearInterval(timer);
+            return resolve();
           }
-          resolve();
-        };
-        raf.current = requestAnimationFrame(tick);
+          const time = (performance.now() - startedAt) / 1000;
+          const frameIdx = Math.floor(time * fps);
+          if (frameIdx > lastFrameIdx) {
+            lastFrameIdx = frameIdx;
+            paint(Math.min(time, total), audioSession);
+            videoTrack?.requestFrame?.();
+          }
+          if (time >= total) {
+            window.clearInterval(timer);
+            resolve();
+          }
+        }, Math.max(8, Math.floor(1000 / fps / 2)));
       });
       await new Promise((resolve) => setTimeout(resolve, 180));
       if (recorder.state === "recording") recorder.stop();

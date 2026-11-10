@@ -333,13 +333,14 @@ function tone(
  * over `durationSec` seconds, connected to `target`.
  */
 export function playTransportSoundOnNode(
-  audio: AudioContext,
+  audio: BaseAudioContext,
   target: AudioNode,
   transport: Transport,
-  durationSec = 2.0
+  durationSec = 2.0,
+  startTimeOffset?: number
 ): { stop: () => void } {
   const dur = Math.max(0.65, Math.min(6.0, durationSec));
-  const now = audio.currentTime;
+  const now = startTimeOffset ?? audio.currentTime;
   const bus = audio.createGain();
   bus.gain.setValueAtTime(0.0001, now);
   bus.gain.linearRampToValueAtTime(0.85, now + Math.min(0.12, dur * 0.12));
@@ -808,8 +809,13 @@ export function playTransportSoundOnNode(
  * Subtle cartographic arrival chime when reaching a waypoint stop,
  * plus a crisp polaroid camera shutter click if the stop has photos.
  */
-export function playArrivalChimeOnNode(audio: AudioContext, target: AudioNode, hasPhotos = false) {
-  const now = audio.currentTime;
+export function playArrivalChimeOnNode(
+  audio: BaseAudioContext,
+  target: AudioNode,
+  hasPhotos = false,
+  startTimeOffset?: number
+) {
+  const now = startTimeOffset ?? audio.currentTime;
   [587.33, 880].forEach((freq, idx) => {
     const start = now + idx * 0.055;
     const osc = audio.createOscillator();
@@ -1597,4 +1603,98 @@ export async function createAudioSession(options: {
 
   activeSessions.add(session);
   return session;
+}
+
+/**
+ * Offline-renders the entire project soundtrack (background groove + end fade-out + per-segment transport SFX & arrival chimes)
+ * into a sample-accurate stereo AudioBuffer for WebCodecs MP4/MOV muxing.
+ */
+export async function renderOfflineTimelineAudio(options: {
+  music: MusicId;
+  soundEffects: boolean;
+  totalDuration: number;
+  segs: { type: "intro" | "dwell" | "leg" | "outro"; index: number; dur: number; start: number }[];
+  legs: { transport: Transport }[];
+  stops: { photos?: string[] }[];
+  sampleRate?: number;
+}): Promise<AudioBuffer | null> {
+  if (typeof window === "undefined") return null;
+  if (options.music === "none" && !options.soundEffects) return null;
+  try {
+    const OfflineCtx =
+      window.OfflineAudioContext ||
+      (window as unknown as { webkitOfflineAudioContext?: typeof OfflineAudioContext }).webkitOfflineAudioContext;
+    if (!OfflineCtx) return null;
+
+    const sr = options.sampleRate ?? 48000;
+    const total = Math.max(0.4, options.totalDuration);
+    const totalSamples = Math.max(1, Math.ceil(total * sr));
+    const offline = new OfflineCtx(2, totalSamples, sr);
+
+    const master = offline.createGain();
+    master.gain.value = 0.9;
+    master.connect(offline.destination);
+
+    if (options.music !== "none") {
+      const musicBus = offline.createGain();
+      const BASE_MUSIC_GAIN = 0.82;
+      musicBus.gain.setValueAtTime(0.001, 0);
+      musicBus.gain.linearRampToValueAtTime(BASE_MUSIC_GAIN, Math.min(0.12, total * 0.1));
+
+      // Smooth fade-out over the final ~2.8 seconds matching live preview
+      const fadeDuration = Math.min(3.2, Math.max(1.6, total * 0.22));
+      const fadeStart = Math.max(0.15, total - fadeDuration);
+      musicBus.gain.setValueAtTime(BASE_MUSIC_GAIN, fadeStart);
+      const curveSteps = 32;
+      for (let i = 1; i <= curveSteps; i++) {
+        const frac = i / curveSteps;
+        const u = 1 - frac;
+        const smoothCurve = u * u * (3 - 2 * u);
+        const tStep = fadeStart + frac * (total - fadeStart);
+        musicBus.gain.linearRampToValueAtTime(Math.max(0.0001, BASE_MUSIC_GAIN * smoothCurve), tStep);
+      }
+      musicBus.connect(master);
+
+      const audio = ctx();
+      const loopBuf = await getOrRenderGrooveBuffer(audio, options.music);
+      if (loopBuf) {
+        const loopSrc = offline.createBufferSource();
+        loopSrc.buffer = loopBuf;
+        loopSrc.loop = true;
+        loopSrc.connect(musicBus);
+        loopSrc.start(0);
+        loopSrc.stop(total);
+      } else {
+        const { bpm, scheduleStep } = createGrooveStepScheduler(offline, musicBus, options.music);
+        const stepSec = 60 / bpm / 4;
+        const numSteps = Math.ceil(total / stepSec) + 2;
+        for (let s = 0; s < numSteps; s++) {
+          const when = s * stepSec;
+          if (when >= total) break;
+          scheduleStep(s, when);
+        }
+      }
+    }
+
+    if (options.soundEffects) {
+      for (const seg of options.segs) {
+        if (seg.start >= total) break;
+        const dur = Math.max(0.4, Math.min(seg.dur, total - seg.start));
+        if (seg.type === "intro") {
+          playTransportSoundOnNode(offline, master, "line", Math.max(0.65, dur), seg.start);
+        } else if (seg.type === "leg") {
+          const transport = options.legs[seg.index]?.transport ?? "plane";
+          playTransportSoundOnNode(offline, master, transport, dur, seg.start);
+        } else if (seg.type === "dwell") {
+          const stop = options.stops[seg.index];
+          const hasPhotos = Boolean(stop?.photos && stop.photos.length > 0);
+          playArrivalChimeOnNode(offline, master, hasPhotos, seg.start);
+        }
+      }
+    }
+
+    return await offline.startRendering();
+  } catch {
+    return null;
+  }
 }
