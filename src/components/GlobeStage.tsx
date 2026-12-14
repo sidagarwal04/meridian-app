@@ -16,6 +16,21 @@ export type GlobeHandle = {
 
 type PlayMode = "auto" | "loop" | "manual" | "freeze-end" | "idle";
 
+// Geometry and texture readiness can wake every visible card at once. Keep
+// just the latest draw for each card and let input run between thumbnails.
+const thumbnailDraws = new Map<HTMLCanvasElement, () => void>();
+let thumbnailFrame = 0;
+
+function drawNextThumbnail() {
+  thumbnailFrame = 0;
+  const next = thumbnailDraws.entries().next();
+  if (next.done) return;
+  const [canvas, draw] = next.value;
+  thumbnailDraws.delete(canvas);
+  if (thumbnailDraws.size) thumbnailFrame = requestAnimationFrame(drawNextThumbnail);
+  draw();
+}
+
 // Offscreen cards don't need a canvas, photo decodes or road lookups.
 export function GlobeThumbnail({ project }: { project: Project }) {
   const frame = useRef<HTMLDivElement>(null);
@@ -57,6 +72,14 @@ export const GlobeStage = forwardRef<GlobeHandle, Props>(function GlobeStage(
   ref
 ) {
   const canvasRef = useRef<HTMLCanvasElement>(null);
+  const thumbnail = play === "freeze-end";
+
+  function queueThumbnail() {
+    const canvas = canvasRef.current;
+    if (!canvas) return;
+    thumbnailDraws.set(canvas, () => paint(Math.max(0, durationRef.current - 0.05), null));
+    if (!thumbnailFrame) thumbnailFrame = requestAnimationFrame(drawNextThumbnail);
+  }
 
   const shown = useMemo(() => {
     const style = presentStyle(project.style, pro);
@@ -137,12 +160,17 @@ export const GlobeStage = forwardRef<GlobeHandle, Props>(function GlobeStage(
   }, []);
 
   useEffect(() => {
-    return onEarthTextureLoad(() => {
+    const canvas = canvasRef.current;
+    const unsubscribe = onEarthTextureLoad(() => {
       if (!playing.current && !recording.current && countriesRef.current) {
-        const t = playModeRef.current === "freeze-end" ? Math.max(0, durationRef.current - 0.05) : elapsed.current;
-        paint(t, null);
+        if (playModeRef.current === "freeze-end") queueThumbnail();
+        else paint(elapsed.current, null);
       }
     });
+    return () => {
+      unsubscribe();
+      if (canvas) thumbnailDraws.delete(canvas);
+    };
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
 
@@ -152,7 +180,8 @@ export const GlobeStage = forwardRef<GlobeHandle, Props>(function GlobeStage(
     setPaths(syncPathInit.paths);
     setPathsReady(true);
 
-    if (!syncPathInit.hasUnresolvedRoads) return;
+    // Cards use cached paths or arcs; only request detailed roads for playback.
+    if (thumbnail || !syncPathInit.hasUnresolvedRoads) return;
 
     buildPaths(
       shown.stops,
@@ -169,7 +198,7 @@ export const GlobeStage = forwardRef<GlobeHandle, Props>(function GlobeStage(
     };
     // signature already covers coordinates and transport
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [signature, pro, syncPathInit]);
+  }, [signature, pro, syncPathInit, thumbnail]);
 
   useEffect(() => {
     let cancel = false;
@@ -364,7 +393,7 @@ export const GlobeStage = forwardRef<GlobeHandle, Props>(function GlobeStage(
     if (!ready || !countries) return;
     if (play === "freeze-end") {
       setEnded(false);
-      paint(Math.max(0, duration - 0.05), null);
+      queueThumbnail();
       return;
     }
     if (play === "auto" || play === "loop") {

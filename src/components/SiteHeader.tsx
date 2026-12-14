@@ -54,7 +54,11 @@ export function SiteHeader({ showNav = true }: { showNav?: boolean }) {
       <Logo />
       {showNav ? (
         <nav className="nav-center" aria-label="Primary">
-          <Link href={createHref} className={pathname === "/videos" ? "active" : ""}>
+          <Link
+            href={createHref}
+            prefetch={user ? true : null}
+            className={pathname === "/videos" ? "active" : ""}
+          >
             {t("create")}
           </Link>
           <Link href="/examples" className={pathname === "/examples" ? "active" : ""}>
@@ -119,6 +123,7 @@ export function SiteHeader({ showNav = true }: { showNav?: boolean }) {
           <div className="menu-panel" role="menu">
             <Link
               href="/videos"
+              prefetch
               role="menuitem"
               onClick={() => setOpen(false)}
             >

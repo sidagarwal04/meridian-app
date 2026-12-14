@@ -54,13 +54,15 @@ const ACCOUNTS = "meridian-accounts";
 const LANG = "meridian-lang";
 const SYNCED_IDS = "meridian-synced-ids";
 const SNAPSHOT_KEY = "meridian-projects-snapshot";
-const INITIAL_SYNC_DONE = "meridian-initial-sync-done";
+const LIBRARY_FRESH_MS = 15_000;
 
 let memoryProjects: Project[] | null = null;
 let memoryEmail: string | null = null;
 let pendingCreation: Project | null = null;
 const projectSubscribers = new Set<(projects: Project[]) => void>();
-let activeCloudSync: Promise<Project[]> | null = null;
+type LibraryLoad = { email: string; changed: Set<string>; task: Promise<void> };
+let activeLoad: LibraryLoad | null = null;
+let lastSync: { email: string; at: number } | null = null;
 
 function notifySubscribers(projects: Project[]) {
   projectSubscribers.forEach((fn) => {
@@ -105,7 +107,9 @@ function writeSnapshot(email: string | null, projects: Project[]) {
 }
 
 function updateMemoryCache(email: string | null, projects: Project[]) {
-  const sorted = [...projects].map(normalizeProject).sort((a, b) => b.updatedAt - a.updatedAt);
+  const sorted = [...projects].sort((a, b) => b.updatedAt - a.updatedAt);
+  const previous = memoryEmail === email ? memoryProjects : null;
+  if (previous?.length === sorted.length && sorted.every((project, index) => project === previous[index])) return;
   memoryEmail = email;
   memoryProjects = sorted;
   writeSnapshot(email, sorted);
@@ -114,13 +118,15 @@ function updateMemoryCache(email: string | null, projects: Project[]) {
 
 function upsertInMemoryCache(project: Project) {
   const email = currentSessionEmail();
+  if (activeLoad?.email === email) activeLoad.changed.add(project.id);
   const current = getCachedProjectsSync() ?? [];
-  const next = [project, ...current.filter((p) => p.id !== project.id)].sort((a, b) => b.updatedAt - a.updatedAt);
+  const next = [project, ...current.filter((p) => p.id !== project.id)];
   updateMemoryCache(email, next);
 }
 
 function removeFromMemoryCache(id: string) {
   const email = currentSessionEmail();
+  if (activeLoad?.email === email) activeLoad.changed.add(id);
   const current = getCachedProjectsSync();
   if (!current) return;
   updateMemoryCache(
@@ -163,20 +169,6 @@ export function getCachedProjectSync(id: string): Project | null {
   const list = getCachedProjectsSync();
   if (!list) return null;
   return list.find((p) => p.id === id) ?? null;
-}
-
-function isInitialSyncDone(email: string | null): boolean {
-  if (typeof window === "undefined" || !email) return false;
-  return localStorage.getItem(`${INITIAL_SYNC_DONE}:${email}`) === "1";
-}
-
-function markInitialSyncDone(email: string | null) {
-  if (typeof window === "undefined" || !email) return;
-  try {
-    localStorage.setItem(`${INITIAL_SYNC_DONE}:${email}`, "1");
-  } catch {
-    // ignore
-  }
 }
 
 type Recorded = { user: User; account: Account };
@@ -260,6 +252,8 @@ export function clearSession() {
   memoryProjects = null;
   memoryEmail = null;
   pendingCreation = null;
+  activeLoad = null;
+  lastSync = null;
   localStorage.removeItem(SESSION);
 }
 
@@ -285,17 +279,14 @@ function openDb(): Promise<IDBDatabase> {
   });
 }
 
-async function listLocalProjectsRaw(): Promise<Project[]> {
-  const db = await openDb();
+function listLocalProjectsRaw(db: IDBDatabase, email: string): Promise<Project[]> {
   return new Promise((resolve, reject) => {
     const tx = db.transaction("projects", "readonly");
     const req = tx.objectStore("projects").getAll();
     req.onsuccess = () => {
-      const email = currentSessionEmail();
       const rows = (req.result as Project[])
-        .filter((p) => !email || !p.ownerEmail || p.ownerEmail.toLowerCase() === email)
-        .map(normalizeProject)
-        .sort((a, b) => b.updatedAt - a.updatedAt);
+        .filter((p) => !p.ownerEmail || p.ownerEmail.toLowerCase() === email)
+        .map(normalizeProject);
       resolve(rows);
     };
     req.onerror = () => reject(req.error);
@@ -341,110 +332,129 @@ async function deleteLocalProjectRaw(id: string): Promise<void> {
   });
 }
 
-async function syncProjectsWithCloud(email: string | null, baseLocalRows?: Project[]): Promise<Project[]> {
-  if (activeCloudSync) return activeCloudSync;
+async function fetchProjects(): Promise<Project[] | null> {
+  const res = await fetch("/api/projects", { cache: "no-store" });
+  if (!res.ok) return null;
+  const { projects } = await res.json();
+  return Array.isArray(projects) ? projects : null;
+}
 
-  activeCloudSync = (async () => {
-    const localRows = baseLocalRows ?? (await listLocalProjectsRaw());
-    const localMap = new Map(localRows.map((p) => [p.id, p]));
+async function refreshLibrary(email: string, changed: Set<string>) {
+  const current = () => activeLoad?.changed === changed && currentSessionEmail() === email;
+  // A save or delete while either read is in flight wins over its older result.
+  const publish = (rows: Project[]) => {
+    const live = getInMemoryProjectsSync() ?? [];
+    updateMemoryCache(email, changed.size
+      ? [...rows.filter((p) => !changed.has(p.id)), ...live.filter((p) => changed.has(p.id))]
+      : rows);
+  };
+  const cloud = fetchProjects().catch(() => null);
+  const db = await openDb().catch(() => null);
+  try {
+    const local = db ? await listLocalProjectsRaw(db, email).catch(() => null) : null;
+    if (!current()) return;
+    if (local?.length) publish(local);
 
-    try {
-      const res = await fetch("/api/projects", { cache: "no-store" });
-      if (!res.ok) {
-        return localRows;
-      }
-      const { projects: cloudRows = [] } = (await res.json()) as { projects?: Project[] };
-      const cloudMap = new Map(cloudRows.map((p) => [p.id, normalizeProject(p)]));
-      const syncedIds = email ? readSyncedIds(email) : new Set<string>();
-
-      const merged: Project[] = [];
-      const toUpload: Project[] = [];
-
-      for (const cloudProj of cloudMap.values()) {
-        const localProj = localMap.get(cloudProj.id);
-        if (!localProj) {
-          const withOwner = email ? { ...cloudProj, ownerEmail: email } : cloudProj;
-          await putLocalProjectRaw(withOwner);
-          syncedIds.add(cloudProj.id);
-          merged.push(withOwner);
-        } else if (localProj.updatedAt > cloudProj.updatedAt) {
-          const withOwner = email ? { ...localProj, ownerEmail: email } : localProj;
-          merged.push(withOwner);
-          toUpload.push(stripPhotosForCloud(withOwner));
-          syncedIds.add(localProj.id);
-        } else {
-          const combined = mergeLocalPhotos(
-            email ? { ...cloudProj, ownerEmail: email } : cloudProj,
-            localProj
-          );
-          await putLocalProjectRaw(combined);
-          syncedIds.add(cloudProj.id);
-          merged.push(combined);
-        }
-      }
-
-      for (const localProj of localRows) {
-        if (cloudMap.has(localProj.id)) continue;
-        if (syncedIds.has(localProj.id)) {
-          // Project was previously synced to cloud and later deleted on another device
-          await deleteLocalProjectRaw(localProj.id);
-          syncedIds.delete(localProj.id);
-        } else {
-          // Legacy or offline-created local project -> push to cloud
-          const withOwner = email ? { ...localProj, ownerEmail: email } : localProj;
-          await putLocalProjectRaw(withOwner);
-          merged.push(withOwner);
-          toUpload.push(stripPhotosForCloud(withOwner));
-          syncedIds.add(localProj.id);
-        }
-      }
-
-      if (email) {
-        writeSyncedIds(email, syncedIds);
-        markInitialSyncDone(email);
-      }
-
-      if (toUpload.length > 0) {
-        void fetch("/api/projects", {
-          method: "POST",
-          headers: { "Content-Type": "application/json" },
-          body: JSON.stringify({ projects: toUpload }),
-        }).catch(() => {});
-      }
-
-      const sorted = merged.sort((a, b) => b.updatedAt - a.updatedAt);
-      updateMemoryCache(email, sorted);
-      return sorted;
-    } catch {
-      return localRows;
-    } finally {
-      activeCloudSync = null;
+    const remote = await cloud;
+    if (!current()) return;
+    if (!remote) {
+      if (!getCachedProjectsSync()) publish([]);
+      return;
     }
-  })();
+    if (!local || !db) {
+      // Without a reliable local read, never overwrite device-only photos.
+      if (!getCachedProjectsSync()?.length) publish(remote.map(normalizeProject));
+      return;
+    }
 
-  return activeCloudSync;
-}
+    const remaining = new Map(local.map((p) => [p.id, p]));
+    const synced = readSyncedIds(email);
+    const merged: Project[] = [];
+    const writes: Project[] = [];
+    const deletes: string[] = [];
+    const uploads: Project[] = [];
+    for (const row of remote) {
+      if (changed.has(row.id)) continue;
+      const saved = remaining.get(row.id);
+      remaining.delete(row.id);
+      const source = saved && saved.updatedAt >= row.updatedAt ? saved : mergeLocalPhotos(row, saved);
+      const next = source.ownerEmail === email ? source : { ...source, ownerEmail: email };
+      if (next.updatedAt > row.updatedAt) uploads.push(next);
+      if (next !== saved) writes.push(next);
+      merged.push(next);
+    }
+    for (const saved of remaining.values()) {
+      if (changed.has(saved.id)) continue;
+      if (synced.has(saved.id)) {
+        // Previously synced and now absent: deleted on another device.
+        deletes.push(saved.id);
+      } else {
+        const next = saved.ownerEmail === email ? saved : { ...saved, ownerEmail: email };
+        if (next !== saved) writes.push(next);
+        merged.push(next);
+        uploads.push(next);
+      }
+    }
 
-export async function listProjects(onUpdate?: (projects: Project[]) => void): Promise<Project[]> {
-  const email = currentSessionEmail();
-  const localRows = await listLocalProjectsRaw();
-
-  if (localRows.length > 0 || isInitialSyncDone(email)) {
-    updateMemoryCache(email, localRows);
-    void syncProjectsWithCloud(email, localRows).then((merged) => {
-      onUpdate?.(merged);
-    });
-    return localRows;
+    // Show the library before persisting changes. One transaction, no rewrites
+    // of unchanged projects (which can each contain many local photos).
+    publish(merged);
+    let persisted = Promise.resolve();
+    if (writes.length || deletes.length) {
+      persisted = new Promise<void>((resolve, reject) => {
+        const tx = db.transaction("projects", "readwrite");
+        tx.oncomplete = () => resolve();
+        tx.onabort = () => reject(tx.error);
+        const store = tx.objectStore("projects");
+        for (const project of writes) store.put(project);
+        for (const id of deletes) store.delete(id);
+      });
+    }
+    if (uploads.length) {
+      void fetch("/api/projects", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ projects: uploads.map(stripPhotosForCloud) }),
+      }).then((res) => {
+        if (!res.ok) return;
+        const ids = readSyncedIds(email);
+        for (const project of uploads) ids.add(project.id);
+        writeSyncedIds(email, ids);
+      }).catch(() => {});
+    }
+    await persisted;
+    if (!current()) return;
+    // Keep sync markers from any saves that completed during the transaction.
+    const ids = readSyncedIds(email);
+    for (const row of remote) if (!changed.has(row.id)) ids.add(row.id);
+    for (const id of deletes) if (!changed.has(id)) ids.delete(id);
+    writeSyncedIds(email, ids);
+    lastSync = { email, at: Date.now() };
+  } finally {
+    db?.close();
   }
-
-  const merged = await syncProjectsWithCloud(email, localRows);
-  onUpdate?.(merged);
-  return merged;
 }
 
-export function preloadProjects(): void {
-  if (typeof window === "undefined") return;
-  void listProjects();
+// Sign-in and navigation can happen in the same render. Share both reads,
+// including the IndexedDB scan, and reuse a just-completed refresh.
+export function preloadProjects(): Promise<void> {
+  const email = currentSessionEmail();
+  if (!email) return Promise.resolve();
+  if (activeLoad?.email === email) return activeLoad.task;
+  if (lastSync?.email === email && Date.now() - lastSync.at < LIBRARY_FRESH_MS && getInMemoryProjectsSync()) {
+    return Promise.resolve();
+  }
+  const changed = new Set<string>();
+  const task = refreshLibrary(email, changed).catch(() => {
+    // A blocked or full local store must not make the library unavailable.
+    if (activeLoad?.changed === changed && currentSessionEmail() === email && !getCachedProjectsSync()) {
+      updateMemoryCache(email, []);
+    }
+  }).finally(() => {
+    if (activeLoad?.changed === changed) activeLoad = null;
+  });
+  activeLoad = { email, changed, task };
+  return task;
 }
 
 export async function getProject(

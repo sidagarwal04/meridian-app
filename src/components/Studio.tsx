@@ -792,7 +792,7 @@ export function Studio({ id }: { id: string }) {
           >
             Export Video
           </button>
-          <Link href="/videos" className="btn ghost sm">
+          <Link href="/videos" prefetch className="btn ghost sm">
             {t("myVideos")}
           </Link>
         </div>

@@ -4,7 +4,6 @@ import { createContext, useContext, useEffect, useMemo } from "react";
 import { signOut as googleSignOut, useSession } from "next-auth/react";
 import { accountFor, clearSession, defaultAccount, persistSession, preloadProjects } from "@/lib/storage";
 import type { User } from "@/lib/types";
-import { loadCountries } from "@/lib/world";
 
 type AuthValue = {
   ready: boolean;
@@ -36,10 +35,7 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
   }, [session, status]);
 
   useEffect(() => {
-    if (!user) return;
-    persistSession(user, accountFor(user.email) ?? defaultAccount());
-    preloadProjects();
-    void loadCountries();
+    if (user) void preloadProjects();
   }, [user]);
 
   const value: AuthValue = {

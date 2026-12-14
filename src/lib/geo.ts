@@ -294,8 +294,7 @@ function sameCity(a: SummaryLocation, b: SummaryLocation): boolean {
   return !a.hasCity && !b.hasCity && haversineKm(a, b) <= 15;
 }
 
-// Exclude the departure city and returns to it. Another city in the home
-// country still counts, and a local-only trip has one city and one country.
+// Exclude the departure city and returns to it. Count other cities independently.
 export function countDestinations(stops: RouteStop[]) {
   if (!stops.length) return { cities: 0, countries: 0 };
   const origin = summaryLocation(stops[0]);
@@ -306,6 +305,10 @@ export function countDestinations(stops: RouteStop[]) {
     if (sameCity(origin, place)) continue;
     if (place.country) countries.add(place.country);
     if (!cities.some((city) => sameCity(city, place))) cities.push(place);
+  }
+  // International round trips exclude home even when the return city differs.
+  if (countries.size > 1 && summaryLocation(stops[stops.length - 1]).country === origin.country) {
+    countries.delete(origin.country);
   }
   return { cities: Math.max(1, cities.length), countries: Math.max(1, countries.size) };
 }

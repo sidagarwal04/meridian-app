@@ -1,18 +1,17 @@
 "use client";
 
+import dynamic from "next/dynamic";
 import Link from "next/link";
 import { useRouter } from "next/navigation";
-import { useEffect, useState } from "react";
+import { useEffect, useSyncExternalStore } from "react";
 import { useAuth } from "@/components/AuthProvider";
 import { CreateMeridian } from "@/components/CreateMeridian";
-import { GlobeThumbnail } from "@/components/GlobeStage";
 import { PageShell } from "@/components/PageShell";
-import { countUniqueCities, countUniqueCountries, flagEmoji, formatRouteStatsSummary, haversineKm } from "@/lib/geo";
+import { countDestinations, flagEmoji, formatRouteStatsSummary, haversineKm } from "@/lib/geo";
 import {
   deleteProject,
   getCachedProjectsSync,
-  getInMemoryProjectsSync,
-  listProjects,
+  preloadProjects,
   saveProject,
   subscribeProjects,
 } from "@/lib/storage";
@@ -20,25 +19,19 @@ import { TEMPLATES } from "@/lib/templates";
 import { THEMES, uid, type Project } from "@/lib/types";
 import { useI18n } from "@/lib/i18n";
 
+const GlobeThumbnail = dynamic(() => import("@/components/GlobeStage").then((mod) => mod.GlobeThumbnail), {
+  ssr: false,
+  loading: () => <div style={{ aspectRatio: "16 / 9" }} />,
+});
+
+const templates = TEMPLATES.map((tpl) => ({ ...tpl, ...countDestinations(tpl.project.stops) }));
+const emptySnapshot = () => null;
+
 export default function Page() {
   const { ready, user } = useAuth();
   const { t } = useI18n();
   const router = useRouter();
-  const [projects, setProjects] = useState<Project[]>(() => getInMemoryProjectsSync() ?? []);
-  const [loading, setLoading] = useState<boolean>(() => getInMemoryProjectsSync() === null);
-
-  useEffect(() => {
-    const cached = getCachedProjectsSync();
-    if (cached) {
-      setProjects(cached);
-      setLoading(false);
-    }
-    const unsub = subscribeProjects((next) => {
-      setProjects(next);
-      setLoading(false);
-    });
-    return unsub;
-  }, []);
+  const projects = useSyncExternalStore(subscribeProjects, user ? getCachedProjectsSync : emptySnapshot, emptySnapshot);
 
   useEffect(() => {
     if (!ready) return;
@@ -46,13 +39,7 @@ export default function Page() {
       router.replace("/login?next=/videos");
       return;
     }
-    listProjects((updated) => {
-      setProjects(updated);
-      setLoading(false);
-    }).then((initial) => {
-      setProjects(initial);
-      setLoading(false);
-    });
+    void preloadProjects();
   }, [ready, user, router]);
 
   const distanceOf = (project: Project) => {
@@ -83,11 +70,11 @@ export default function Page() {
           </CreateMeridian>
         </div>
 
-        {projects.length > 0 ? (
+        {projects?.length ? (
           <div className="video-grid">
             {projects.map((project) => (
               <article key={project.id} className="video-card">
-                <Link href={`/studio/${project.id}`} className="card-globe-preview">
+                <Link href={`/studio/${project.id}`} className="card-globe-preview" aria-label={`Edit ${project.title}`}>
                   <GlobeThumbnail project={project} />
                   <span className="card-theme-badge">{THEMES[project.style.theme]?.label ?? "Earth"}</span>
                 </Link>
@@ -141,11 +128,8 @@ export default function Page() {
               </article>
             ))}
           </div>
-        ) : loading ? (
-          <div className="empty-library-card">
-            <span className="feature-icon" style={{ margin: "0 auto" }}>🧭</span>
-            <h2>Loading your Meridians…</h2>
-          </div>
+        ) : projects === null ? (
+          <p className="library-sub" role="status">Syncing saved Meridians…</p>
         ) : (
           <div className="empty-library-card">
             <span className="feature-icon" style={{ margin: "0 auto" }}>🌍</span>
@@ -166,7 +150,7 @@ export default function Page() {
             </div>
           </div>
           <div className="template-pill-grid">
-            {TEMPLATES.map((tpl) => (
+            {templates.map((tpl) => (
               <CreateMeridian
                 key={tpl.id}
                 className="template-quick-card"
@@ -175,10 +159,8 @@ export default function Page() {
                 <div>
                   <strong>{tpl.title}</strong>
                   <span>
-                    {countUniqueCountries(tpl.project.stops)}{" "}
-                    {countUniqueCountries(tpl.project.stops) === 1 ? "Country" : "Countries"} ·{" "}
-                    {countUniqueCities(tpl.project.stops)}{" "}
-                    {countUniqueCities(tpl.project.stops) === 1 ? "City" : "Cities"} ·{" "}
+                    {tpl.countries} {tpl.countries === 1 ? "Country" : "Countries"} ·{" "}
+                    {tpl.cities} {tpl.cities === 1 ? "City" : "Cities"} ·{" "}
                     {tpl.project.stops
                       .slice(0, 3)
                       .map((s) => s.name)

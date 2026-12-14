@@ -15,6 +15,15 @@ test("saved Expo City stops count as Dubai, including on a round trip", () => {
   assert.deepEqual(countDestinations([expo, bengaluru, dubai]), { countries: 1, cities: 1 });
 });
 
+test("returning to a different city in the home country counts only countries abroad", () => {
+  const mumbai = { name: "Mumbai", country: "India", lat: 19.08, lon: 72.88 };
+  const stops = [bengaluru, dubai, expo, mumbai];
+  assert.equal(formatRouteStatsSummary(stops, 5561, "none"), "1 Country | 2 Cities");
+  assert.deepEqual(countDestinations([...stops, bengaluru]), { countries: 1, cities: 2 });
+  assert.deepEqual(countDestinations([bengaluru, mumbai, bengaluru]), { countries: 1, cities: 1 });
+  assert.deepEqual(countDestinations([bengaluru, mumbai, dubai]), { countries: 2, cities: 2 });
+});
+
 test("a second UAE city counts once without duplicating the country", () => {
   const abuDhabi = { name: "Abu Dhabi", country: "United Arab Emirates", lat: 24.45, lon: 54.38 };
   assert.deepEqual(countDestinations([bengaluru, expo, abuDhabi, dubai]), { countries: 1, cities: 2 });
