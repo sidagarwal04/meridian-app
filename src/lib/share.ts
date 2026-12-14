@@ -2,7 +2,7 @@ import { THEMES, defaultStyle, makeStop, uid, type Project, type Style, type The
 
 type Packed = {
   t: string;
-  s: [string, string, string, number, number, string][];
+  s: [string, string, string, number, number, string, string?][];
   l: Transport[];
   y: Style;
 };
@@ -10,7 +10,9 @@ type Packed = {
 export function encodeRoute(project: Project) {
   const data: Packed = {
     t: project.title,
-    s: project.stops.map((stop) => [stop.name, stop.country, stop.code, +stop.lat.toFixed(4), +stop.lon.toFixed(4), stop.emoji]),
+    s: project.stops.map((stop) => [
+      stop.name, stop.country, stop.code, +stop.lat.toFixed(4), +stop.lon.toFixed(4), stop.emoji, stop.city ?? "",
+    ]),
     l: project.legs.map((leg) => leg.transport),
     y: { ...project.style },
   };
@@ -29,8 +31,8 @@ export function decodeRoute(code: string): Project | null {
     const bytes = Uint8Array.from(binary, (char) => char.charCodeAt(0));
     const data = JSON.parse(new TextDecoder().decode(bytes)) as Packed;
     if (!data.s?.length) return null;
-    const stops = data.s.map(([name, country, codeName, lat, lon, emoji]) =>
-      makeStop({ name, country, code: codeName, lat, lon, emoji })
+    const stops = data.s.map(([name, country, codeName, lat, lon, emoji, city]) =>
+      makeStop({ name, city: city || undefined, country, code: codeName, lat, lon, emoji })
     );
     const mergedStyle = { ...defaultStyle(), ...data.y, music: data.y?.music || "ambient" };
     const validTheme: ThemeId = mergedStyle.theme in THEMES ? mergedStyle.theme : "earth";

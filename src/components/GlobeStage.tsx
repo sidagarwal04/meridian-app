@@ -2,7 +2,7 @@
 
 import { forwardRef, useEffect, useImperativeHandle, useMemo, useRef, useState } from "react";
 import { buildPaths, buildSyncPaths } from "@/lib/geo";
-import { onEarthTextureReady } from "@/lib/globeShader";
+import { onEarthTextureLoad } from "@/lib/globeShader";
 import { createAudioSession, renderOfflineTimelineAudio, unlockAudio, type AudioSession } from "@/lib/music";
 import { animationDuration, buildSegs, drawFrame } from "@/lib/render";
 import { frameSize, legAllowed, presentStyle, type ExportFormat, type Project } from "@/lib/types";
@@ -15,6 +15,31 @@ export type GlobeHandle = {
 };
 
 type PlayMode = "auto" | "loop" | "manual" | "freeze-end" | "idle";
+
+// Offscreen cards don't need a canvas, photo decodes or road lookups.
+export function GlobeThumbnail({ project }: { project: Project }) {
+  const frame = useRef<HTMLDivElement>(null);
+  const [visible, setVisible] = useState(false);
+  useEffect(() => {
+    if (!frame.current || typeof IntersectionObserver === "undefined") {
+      setVisible(true);
+      return;
+    }
+    const observer = new IntersectionObserver(([entry]) => {
+      if (!entry.isIntersecting) return;
+      observer.disconnect();
+      setVisible(true);
+    }, { rootMargin: "120px" });
+    observer.observe(frame.current);
+    return () => observer.disconnect();
+  }, []);
+
+  return (
+    <div ref={frame} style={{ aspectRatio: "16 / 9" }}>
+      {visible && <GlobeStage project={project} play="freeze-end" pro size={{ w: 640, h: 360 }} />}
+    </div>
+  );
+}
 
 type Props = {
   project: Project;
@@ -112,7 +137,7 @@ export const GlobeStage = forwardRef<GlobeHandle, Props>(function GlobeStage(
   }, []);
 
   useEffect(() => {
-    return onEarthTextureReady(() => {
+    return onEarthTextureLoad(() => {
       if (!playing.current && !recording.current && countriesRef.current) {
         const t = playModeRef.current === "freeze-end" ? Math.max(0, durationRef.current - 0.05) : elapsed.current;
         paint(t, null);

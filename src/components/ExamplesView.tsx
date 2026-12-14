@@ -1,23 +1,20 @@
 "use client";
 
-import Link from "next/link";
 import { useMemo, useState } from "react";
-import { GlobeStage } from "./GlobeStage";
+import { CreateMeridian } from "./CreateMeridian";
+import { GlobeStage, GlobeThumbnail } from "./GlobeStage";
 import { PageShell } from "./PageShell";
 import { TEMPLATES } from "@/lib/templates";
 import { THEMES, applyTheme, transportMeta, type ThemeId } from "@/lib/types";
 import { countUniqueCities, countUniqueCountries, flagEmoji, haversineKm, internationalCountryName } from "@/lib/geo";
 import { useI18n } from "@/lib/i18n";
-import { useAuth } from "./AuthProvider";
 
 export function ExamplesView() {
   const { t } = useI18n();
-  const { user } = useAuth();
   const [active, setActive] = useState(TEMPLATES[0].id);
   const [overrideTheme, setOverrideTheme] = useState<ThemeId | null>(null);
 
   const selected = TEMPLATES.find((item) => item.id === active) ?? TEMPLATES[0];
-  const createHref = user ? "/videos" : "/login?next=/videos";
 
   const activeProject = useMemo(() => {
     if (!overrideTheme) return selected.project;
@@ -126,9 +123,9 @@ export function ExamplesView() {
                 ))}
               </div>
 
-              <Link className="btn primary wide" href={createHref}>
+              <CreateMeridian className="btn primary wide" template={activeProject}>
                 ✦ Build a route like this →
-              </Link>
+              </CreateMeridian>
             </div>
           </div>
         </div>
@@ -154,7 +151,7 @@ export function ExamplesView() {
                 }}
               >
                 <div className="card-globe-preview">
-                  <GlobeStage project={template.project} play="freeze-end" pro size={{ w: 640, h: 360 }} />
+                  <GlobeThumbnail project={template.project} />
                   <span className="card-theme-badge">{THEMES[template.project.style.theme].label}</span>
                   {isSelected ? <span className="now-playing-pill">● Playing above</span> : null}
                 </div>
@@ -186,9 +183,9 @@ export function ExamplesView() {
           <div className="cta-banner-inner">
             <h2>{t("createYours")}</h2>
             <p>{t("createYoursBody")}</p>
-            <Link className="btn primary lg" href={createHref}>
+            <CreateMeridian className="btn primary lg">
               ✦ {t("createVideo")} →
-            </Link>
+            </CreateMeridian>
           </div>
         </section>
       </div>

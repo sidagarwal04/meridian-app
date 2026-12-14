@@ -1266,7 +1266,25 @@ body:has(.studio) {
 .search-card {
   position: relative;
   display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  min-width: 0;
   gap: 6px;
+}
+
+.search-heading {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  overflow-wrap: anywhere;
+}
+
+.stop-item .search-card {
+  margin-top: 6px;
+  padding: 10px;
+  background: #111a2e;
+  border: 1px solid var(--blue);
+  border-radius: 12px;
 }
 
 .search-input-wrap {
@@ -1454,6 +1472,7 @@ body:has(.studio) {
   margin: 0;
   padding: 0;
   display: grid;
+  grid-template-columns: minmax(0, 1fr);
   gap: 6px;
 }
 
@@ -1503,6 +1522,26 @@ body:has(.studio) {
 
 .stop-info {
   min-width: 0;
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto;
+  column-gap: 4px;
+  align-items: center;
+  padding: 0;
+  border: 0;
+  background: transparent;
+  text-align: start;
+}
+
+.stop-info span {
+  grid-area: 1 / 2 / 3;
+  color: #7dd3fc;
+  font-size: 11.5px;
+  font-weight: 600;
+}
+
+.stop-info:hover strong,
+.stop-info[aria-expanded="true"] strong {
+  color: #7dd3fc;
 }
 
 .stop-info strong {
@@ -2349,7 +2388,8 @@ body:has(.studio) {
 }
 
 .map-pin-popover-actions {
-  display: flex;
+  display: grid;
+  grid-template-columns: repeat(2, 1fr);
   gap: 6px;
 }
 
@@ -4129,6 +4169,12 @@ body:has(.studio) {
     grid-template-columns: 14px 24px minmax(0, 1fr) auto;
     gap: 6px;
     padding: 8px;
+  }
+  .stop-info span {
+    grid-area: 2 / 2;
+  }
+  .stop-info strong {
+    grid-column: 1 / -1;
   }
   .idx {
     width: 24px;

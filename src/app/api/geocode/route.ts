@@ -57,13 +57,14 @@ export async function GET(req: Request) {
     display_name?: string;
     lat: string;
     lon: string;
-    address?: { country?: string; country_code?: string };
+    address?: { city?: string; town?: string; village?: string; country?: string; country_code?: string };
   }[];
   return Response.json(
     data.map((item) => {
       const code = String(item.address?.country_code || "").toUpperCase();
       return {
         name: item.name || item.display_name?.split(",")[0] || q,
+        city: item.address?.city || item.address?.town || item.address?.village,
         country: resolveEnglishCountry(code, item.address?.country || ""),
         code,
         lat: Number(item.lat),

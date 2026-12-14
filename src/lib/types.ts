@@ -33,6 +33,7 @@ export type MusicId =
 export type Stop = {
   id: string;
   name: string;
+  city?: string;
   country: string;
   code: string;
   lat: number;
@@ -255,6 +256,7 @@ export function makeStop(partial: Omit<Stop, "id" | "dwellSec" | "photos" | "emo
   return {
     id: partial.id ?? uid("stop"),
     name: partial.name,
+    city: partial.city,
     country: partial.country,
     code: partial.code,
     lat: partial.lat,

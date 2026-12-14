@@ -198,6 +198,8 @@ const englishRegionDisplay =
     : null;
 
 const LOCAL_COUNTRY_FALLBACKS: Record<string, string> = {
+  ae: "United Arab Emirates",
+  uae: "United Arab Emirates",
   danmark: "Denmark",
   sverige: "Sweden",
   norge: "Norway",
@@ -265,66 +267,55 @@ export function isSamePlace(
   return haversineKm(a, b) <= 15;
 }
 
-/**
- * Counts unique cities/places visited along a route:
- * - Start location (stops[0]) is the departure home city and is not counted as a visited destination
- *   (nor when returning to it on a round trip).
- * - Returning via the same city/place is not counted double.
- */
-export function countUniqueCities(
-  stops: { name?: string; country?: string; code?: string; lat: number; lon: number }[]
-): number {
-  if (stops.length === 0) return 0;
-  if (stops.length === 1) return 1;
-  const origin = stops[0];
-  const unique: { name?: string; country?: string; code?: string; lat: number; lon: number }[] = [];
-  for (let i = 1; i < stops.length; i++) {
-    const stop = stops[i];
-    if (isSamePlace(origin, stop)) continue;
-    if (!unique.some((existing) => isSamePlace(existing, stop))) {
-      unique.push(stop);
-    }
-  }
-  return unique.length > 0 ? unique.length : 1;
+type RouteStop = LatLng & { name?: string; city?: string; country?: string; code?: string };
+
+// Older routes only stored the landmark name. Expo City is ~30 km from
+// central Dubai, outside the proximity fallback for unnamed stops.
+const EXPO_CITY_DUBAI = { lat: 24.96, lon: 55.15 };
+
+function summaryLocation(stop: RouteStop) {
+  const expoDubai = /\bexpo\b/i.test(stop.name ?? "") && haversineKm(stop, EXPO_CITY_DUBAI) < 5;
+  const city = expoDubai ? "Dubai" : stop.city?.trim();
+  const country = internationalCountryName(expoDubai ? "AE" : stop.code, stop.country || stop.code);
+  return {
+    lat: stop.lat,
+    lon: stop.lon,
+    name: (city || stop.name || "").trim().toLowerCase(),
+    country: country.toLowerCase(),
+    hasCity: !!city,
+  };
 }
 
-/**
- * Counts unique destination countries visited along a route:
- * - The home country (stops[0]'s country) is excluded if the starting city is the only place
- *   visited in that country (including returning to the starting city at the end).
- * - If you also visit other cities within your home country during the trip, or if the entire trip
- *   is domestic within 1 country, the country is included.
- * - Returning via the same country is not counted double.
- */
-export function countUniqueCountries(
-  stops: { name?: string; country?: string; code?: string; lat: number; lon: number }[]
-): number {
-  if (stops.length === 0) return 0;
-  const countryKey = (stop: { country?: string; code?: string }) => {
-    const code = (stop.code || "").trim().toUpperCase();
-    const country = internationalCountryName(code, stop.country).toLowerCase();
-    return code || country;
-  };
+type SummaryLocation = ReturnType<typeof summaryLocation>;
 
-  if (stops.length === 1) return 1;
+function sameCity(a: SummaryLocation, b: SummaryLocation): boolean {
+  if (a.country && b.country && a.country !== b.country) return false;
+  if (a.name && a.name !== "pinned place" && a.name === b.name) return true;
+  return !a.hasCity && !b.hasCity && haversineKm(a, b) <= 15;
+}
 
-  const origin = stops[0];
-  const destinationCountries = new Set<string>();
+// Exclude the departure city and returns to it. Another city in the home
+// country still counts, and a local-only trip has one city and one country.
+export function countDestinations(stops: RouteStop[]) {
+  if (!stops.length) return { cities: 0, countries: 0 };
+  const origin = summaryLocation(stops[0]);
+  const cities: SummaryLocation[] = [];
+  const countries = new Set<string>();
   for (let i = 1; i < stops.length; i++) {
-    const stop = stops[i];
-    if (isSamePlace(origin, stop)) continue;
-    const key = countryKey(stop);
-    if (key) {
-      destinationCountries.add(key);
-    }
+    const place = summaryLocation(stops[i]);
+    if (sameCity(origin, place)) continue;
+    if (place.country) countries.add(place.country);
+    if (!cities.some((city) => sameCity(city, place))) cities.push(place);
   }
+  return { cities: Math.max(1, cities.length), countries: Math.max(1, countries.size) };
+}
 
-  if (destinationCountries.size > 0) {
-    return destinationCountries.size;
-  }
+export function countUniqueCities(stops: RouteStop[]): number {
+  return countDestinations(stops).cities;
+}
 
-  const originKey = countryKey(origin);
-  return originKey ? 1 : 1;
+export function countUniqueCountries(stops: RouteStop[]): number {
+  return countDestinations(stops).countries;
 }
 
 /**
@@ -333,12 +324,11 @@ export function countUniqueCountries(
  * e.g. "5 Countries | 10 Cities | 10,000 kms travelled"
  */
 export function formatRouteStatsSummary(
-  stops: { name?: string; country?: string; code?: string; lat: number; lon: number }[],
+  stops: RouteStop[],
   distanceKm: number,
   units: "km" | "mi" | "none" = "km"
 ): string {
-  const countries = countUniqueCountries(stops);
-  const cities = countUniqueCities(stops);
+  const { countries, cities } = countDestinations(stops);
   const countryPart = `${countries} ${countries === 1 ? "Country" : "Countries"}`;
   const cityPart = `${cities} ${cities === 1 ? "City" : "Cities"}`;
   if (units === "none") {
@@ -349,9 +339,7 @@ export function formatRouteStatsSummary(
   return `${countryPart} | ${cityPart} | ${distVal.toLocaleString()} ${unitLabel} travelled`;
 }
 
-export function countVisitedPlaces(
-  stops: { name?: string; country?: string; code?: string; lat: number; lon: number }[]
-): number {
+export function countVisitedPlaces(stops: RouteStop[]): number {
   return countUniqueCities(stops);
 }
 

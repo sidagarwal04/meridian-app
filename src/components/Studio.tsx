@@ -1,8 +1,8 @@
 "use client";
 
 import Link from "next/link";
-import { useParams, useRouter } from "next/navigation";
-import { useEffect, useMemo, useRef, useState } from "react";
+import { useRouter } from "next/navigation";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { searchCities } from "@/lib/cities";
 import {
   countUniqueCities,
@@ -17,7 +17,7 @@ import {
 import { parseGeoJson, parseGpx, parseItinerary, parseKml, placesFromGoogleUrl, simplifyTrack } from "@/lib/parse";
 import { encodeRoute } from "@/lib/share";
 import { TRACKS, playTransportPreview, stopAllAudio, unlockAudio } from "@/lib/music";
-import { getCachedProjectSync, getInMemoryProjectSync, getProject, saveProject } from "@/lib/storage";
+import { getCachedProjectSync, getInMemoryProjectSync, getPendingCreation, getProject, saveProject } from "@/lib/storage";
 import { TEMPLATES } from "@/lib/templates";
 import {
   EXPORT_FORMATS,
@@ -43,10 +43,10 @@ import { useAuth } from "./AuthProvider";
 import { GlobeStage, type GlobeHandle } from "./GlobeStage";
 import { Logo } from "./Logo";
 import { MapEditor } from "./MapEditor";
+import { PlaceSearch, type PlaceHit } from "./PlaceSearch";
 
 type Tab = "route" | "photos" | "options" | "music";
 type StageMode = "map" | "globe";
-type PlaceHit = { name: string; country: string; code: string; lat: number; lon: number; label?: string };
 
 function normalizeLegs(stops: Stop[], legs: Leg[]): Leg[] {
   const needed = Math.max(0, stops.length - 1);
@@ -70,7 +70,7 @@ function sanitizeProject(project: Project): Project {
     country: internationalCountryName(s.code, s.country),
     photos: Array.isArray(s.photos) ? s.photos.filter(Boolean) : [],
   }));
-  const stops = validStops.length > 0 ? validStops : starterStops();
+  const stops = validStops.length || project.stops?.length === 0 ? validStops : starterStops();
   const legs = normalizeLegs(stops, project.legs ?? []);
   const rawMusic = project.style?.music;
   const music =
@@ -90,19 +90,20 @@ function sanitizeProject(project: Project): Project {
   };
 }
 
-export function Studio() {
-  const params = useParams<{ id: string }>();
+export function Studio({ id }: { id: string }) {
   const router = useRouter();
   const { ready, user } = useAuth();
   const { t } = useI18n();
+  const [draft] = useState(() => getPendingCreation(id));
   const [project, setProject] = useState<Project | null>(() => {
-    const syncHit = getInMemoryProjectSync(params.id);
+    if (draft) return draft;
+    const syncHit = getInMemoryProjectSync(id);
     return syncHit ? sanitizeProject(syncHit) : null;
   });
   const [tab, setTab] = useState<Tab>("route");
   const [stageMode, setStageMode] = useState<StageMode>("map");
-  const [query, setQuery] = useState("");
-  const [hits, setHits] = useState<PlaceHit[]>([]);
+  const [editingId, setEditingId] = useState<string | null>(null);
+  const [fitRequest, setFitRequest] = useState(0);
   const [notice, setNotice] = useState("");
   const [mapsUrl, setMapsUrl] = useState("");
   const [itinerary, setItinerary] = useState("");
@@ -128,7 +129,16 @@ export function Studio() {
   const inlineGlobe = useRef<GlobeHandle>(null);
   const limits = limitsFor(null);
   const booted = useRef(false);
-  const lastSavedRef = useRef<Project | null>(null);
+  const lastSavedRef = useRef<Project | null>(project);
+  const pendingSave = useRef<Project | null>(null);
+
+  const flushSave = useCallback(() => {
+    const next = pendingSave.current;
+    if (!next) return;
+    pendingSave.current = null;
+    lastSavedRef.current = next;
+    void saveProject(next).catch(() => setNotice("Couldn’t save this Meridian on this device."));
+  }, []);
 
   exportingRef.current = exporting;
 
@@ -158,10 +168,16 @@ export function Studio() {
 
   useEffect(() => {
     window.scrollTo(0, 0);
-  }, []);
+    window.addEventListener("pagehide", flushSave);
+    return () => {
+      window.removeEventListener("pagehide", flushSave);
+      flushSave();
+    };
+  }, [flushSave]);
 
   useEffect(() => {
-    const cached = getCachedProjectSync(params.id);
+    if (draft) return;
+    const cached = getCachedProjectSync(id);
     if (cached) {
       setProject((prev) => {
         if (prev) return prev;
@@ -170,17 +186,25 @@ export function Studio() {
         return sanitized;
       });
     }
-  }, [params.id]);
+  }, [id, draft]);
 
   useEffect(() => {
     if (!ready) return;
     if (!user) {
-      router.replace(`/login?next=/studio/${params.id}`);
+      router.replace(`/login?next=/studio/${id}`);
+      return;
+    }
+    if (draft) {
+      if (!booted.current) {
+        booted.current = true;
+        pendingSave.current = draft;
+        flushSave();
+      }
       return;
     }
     let active = true;
-    getProject(params.id, (cloudUpdated) => {
-      if (!active) return;
+    getProject(id, (cloudUpdated) => {
+      if (!active || pendingSave.current) return;
       setProject((prev) => {
         if (prev && prev.updatedAt >= cloudUpdated.updatedAt) return prev;
         const sanitized = sanitizeProject(cloudUpdated);
@@ -188,7 +212,7 @@ export function Studio() {
         return sanitized;
       });
     }).then((found) => {
-      if (!active) return;
+      if (!active || pendingSave.current) return;
       if (!found) router.replace("/videos");
       else {
         const sanitized = sanitizeProject(found);
@@ -200,17 +224,15 @@ export function Studio() {
     return () => {
       active = false;
     };
-  }, [ready, user, params.id, router]);
+  }, [ready, user, id, router, draft, flushSave]);
 
   useEffect(() => {
     if (!booted.current || !project) return;
     if (project === lastSavedRef.current) return;
-    const timer = window.setTimeout(() => {
-      lastSavedRef.current = project;
-      void saveProject(project);
-    }, 400);
+    pendingSave.current = project;
+    const timer = window.setTimeout(flushSave, 400);
     return () => window.clearTimeout(timer);
-  }, [project]);
+  }, [project, flushSave]);
 
   useEffect(() => {
     if (!preview && !lock) return;
@@ -228,31 +250,6 @@ export function Studio() {
     window.addEventListener("keydown", onKeyDown);
     return () => window.removeEventListener("keydown", onKeyDown);
   }, [preview, lock, exporting]);
-
-  useEffect(() => {
-    const q = query.trim();
-    if (q.length < 2) {
-      setHits([]);
-      return;
-    }
-    const local = searchCities(q).map((city) => ({ ...city }));
-    setHits(local);
-    const timer = window.setTimeout(async () => {
-      try {
-        const res = await fetch(`/api/geocode?q=${encodeURIComponent(q)}`);
-        if (!res.ok) return;
-        const remote = (await res.json()) as PlaceHit[];
-        const merged = [...local];
-        remote.forEach((item) => {
-          if (!merged.some((hit) => hit.name === item.name && Math.abs(hit.lat - item.lat) < 0.2)) merged.push(item);
-        });
-        setHits(merged.slice(0, 6));
-      } catch {
-        /* local results remain */
-      }
-    }, 280);
-    return () => window.clearTimeout(timer);
-  }, [query]);
 
   const photoCount = project?.stops.reduce((sum, stop) => sum + stop.photos.length, 0) ?? 0;
 
@@ -301,32 +298,43 @@ export function Studio() {
     });
   };
 
-  const addStop = (place: PlaceHit) => {
+  const editStop = (stopId: string) => {
+    setTab("route");
+    setEditingId(stopId);
+  };
+
+  const selectPlace = (place: PlaceHit, replaceId?: string) => {
     if (!Number.isFinite(place.lat) || !Number.isFinite(place.lon)) return;
-    const safeLat = Math.max(-85, Math.min(85, place.lat));
-    const safeLon = Math.max(-180, Math.min(180, place.lon));
+    const destination = {
+      name: place.name,
+      city: place.city,
+      code: place.code,
+      country: internationalCountryName(place.code, place.country),
+      lat: Math.max(-85, Math.min(85, place.lat)),
+      lon: Math.max(-180, Math.min(180, place.lon)),
+    };
+    if (replaceId) {
+      update((current) => ({
+        ...current,
+        stops: current.stops.map((stop) => stop.id === replaceId ? { ...stop, ...destination } : stop),
+      }));
+      setEditingId(null);
+      setFitRequest((value) => value + 1);
+      setNotice("");
+      return;
+    }
     if (project.stops.length >= limits.maxStops) {
       setLock(`A route can hold ${limits.maxStops} places.`);
       return;
     }
     update((current) => {
-      const stops = [
-        ...current.stops,
-        makeStop({
-          ...place,
-          country: internationalCountryName(place.code, place.country),
-          lat: safeLat,
-          lon: safeLon,
-        }),
-      ];
+      const stops = [...current.stops, makeStop(destination)];
       return {
         ...current,
         stops,
         legs: normalizeLegs(stops, [...current.legs, { transport: "plane" }]),
       };
     });
-    setQuery("");
-    setHits([]);
     setNotice("");
   };
 
@@ -349,7 +357,7 @@ export function Studio() {
         /* pinned coordinates still work */
       }
     }
-    addStop({ ...place, lat, lon });
+    selectPlace({ ...place, lat, lon });
   };
 
   const removeStop = (index: number) => {
@@ -473,6 +481,7 @@ export function Studio() {
               ...s,
               lat: coord.lat,
               lon: coord.lon,
+              city: near?.name,
               ...(near ? { name: near.name, country: near.country, code: near.code } : {}),
             }
           : s
@@ -818,51 +827,7 @@ export function Studio() {
 
           {tab === "route" ? (
             <div className="side-body">
-              {/* Place Search Box */}
-              <div className="search-card">
-                <label className="field">
-                  <span className="field-label">Add a destination</span>
-                  <div className="search-input-wrap">
-                    <span className="search-icon" aria-hidden="true">🔍</span>
-                    <input
-                      value={query}
-                      placeholder="Search city, landmark, or place…"
-                      onChange={(event) => setQuery(event.target.value)}
-                    />
-                    {query ? (
-                      <button
-                        type="button"
-                        className="search-clear"
-                        aria-label="Clear search"
-                        onClick={() => {
-                          setQuery("");
-                          setHits([]);
-                        }}
-                      >
-                        ×
-                      </button>
-                    ) : null}
-                  </div>
-                </label>
-                {hits.length ? (
-                  <ul className="hits">
-                    {hits.map((hit) => (
-                      <li key={`${hit.name}-${hit.lat}-${hit.lon}`}>
-                        <button type="button" onClick={() => addStop(hit)}>
-                          <div className="hit-main">
-                            <strong>
-                              {hit.code ? `${flagEmoji(hit.code)} ` : ""}
-                              {hit.name}
-                            </strong>
-                            <span>{hit.label || hit.country}</span>
-                          </div>
-                          <span className="hit-add-pill">＋ Add</span>
-                        </button>
-                      </li>
-                    ))}
-                  </ul>
-                ) : null}
-              </div>
+              <PlaceSearch onPick={selectPlace} />
 
               {/* Route Stops Header + Bulk Actions */}
               <div className="stops-section-header">
@@ -917,7 +882,7 @@ export function Studio() {
               ) : null}
 
               <p className="hint">
-                Drag stops by <strong>⋮⋮</strong> or use <strong>↑ ↓</strong> to reorder, and click <strong>×</strong> to remove.
+                Select a stop to edit it. Drag <strong>⋮⋮</strong> or use <strong>↑ ↓</strong> to reorder, and <strong>×</strong> to remove.
               </p>
 
               {/* Interactive Draggable Stop List */}
@@ -926,7 +891,7 @@ export function Studio() {
                   {project.stops.map((stop, index) => (
                     <li
                       key={stop.id}
-                      draggable
+                      draggable={editingId !== stop.id}
                       onDragStart={() => setDragIndex(index)}
                       onDragOver={(event) => {
                         event.preventDefault();
@@ -960,7 +925,13 @@ export function Studio() {
                         >
                           {index + 1}
                         </span>
-                        <div className="stop-info">
+                        <button
+                          type="button"
+                          className="stop-info"
+                          aria-label={`Edit ${stop.name}`}
+                          aria-expanded={editingId === stop.id}
+                          onClick={() => setEditingId(editingId === stop.id ? null : stop.id)}
+                        >
                           <strong>
                             {stop.code ? `${flagEmoji(stop.code)} ` : ""}
                             {stop.name}
@@ -968,7 +939,8 @@ export function Studio() {
                           <small>
                             {stop.country || `${stop.lat.toFixed(2)}°, ${stop.lon.toFixed(2)}°`}
                           </small>
-                        </div>
+                          <span aria-hidden="true">✎ Edit</span>
+                        </button>
                         <div className="row-actions">
                           <label
                             className="action-btn photo-quick-btn"
@@ -1019,6 +991,13 @@ export function Studio() {
                         </div>
                       </div>
 
+                      {editingId === stop.id && (
+                        <PlaceSearch
+                          editing={stop}
+                          onPick={(hit) => selectPlace(hit, stop.id)}
+                          onCancel={() => setEditingId(null)}
+                        />
+                      )}
                       {stop.photos && stop.photos.length > 0 ? (
                         <div className="stop-inline-photos">
                           {stop.photos.map((src, photoIndex) => (
@@ -1741,6 +1720,8 @@ export function Studio() {
               theme={project.style.theme}
               color={project.style.lineColor}
               onPick={addAt}
+              onEdit={editStop}
+              fitRequest={fitRequest}
               onRemove={removeStop}
               onMove={moveStopTo}
               onUpdateStop={updateStopCoord}

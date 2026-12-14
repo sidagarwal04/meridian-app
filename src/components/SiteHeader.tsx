@@ -4,6 +4,7 @@ import Link from "next/link";
 import { usePathname } from "next/navigation";
 import { useEffect, useRef, useState } from "react";
 import { useAuth } from "./AuthProvider";
+import { CreateMeridian } from "./CreateMeridian";
 import { Logo } from "./Logo";
 import { GITHUB_REPO_URL } from "./SiteFooter";
 import { isAdminEmail } from "@/lib/admin";
@@ -86,9 +87,9 @@ export function SiteHeader({ showNav = true }: { showNav?: boolean }) {
         >
           <GitHubMark size={18} />
         </a>
-        <Link href={createHref} className="btn primary sm header-cta">
+        <CreateMeridian className="btn primary sm header-cta">
           ✦ {t("createVideo")}
-        </Link>
+        </CreateMeridian>
         {user ? (
           <button
             type="button"

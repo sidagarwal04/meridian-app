@@ -1,12 +1,9 @@
 "use client";
 
-import dynamic from "next/dynamic";
-
-const Studio = dynamic(() => import("@/components/Studio").then((mod) => mod.Studio), {
-  ssr: false,
-  loading: () => <div className="studio-loading">Opening studio…</div>,
-});
+import { useParams } from "next/navigation";
+import { Studio } from "@/components/Studio";
 
 export default function Page() {
-  return <Studio />;
+  const { id } = useParams<{ id: string }>();
+  return <Studio key={id} id={id} />;
 }

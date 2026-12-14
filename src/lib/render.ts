@@ -1,7 +1,6 @@
 import { geoGraticule, geoOrthographic, geoPath, type GeoProjection } from "d3-geo";
 import {
-  countUniqueCities,
-  countUniqueCountries,
+  countDestinations,
   flagEmoji,
   internationalCountryName,
   isSamePlace,
@@ -2306,8 +2305,7 @@ export function drawFrame(
         : totalVal === 1
         ? "km"
         : "kms";
-    const uniqueCountries = countUniqueCountries(project.stops);
-    const uniqueCities = countUniqueCities(project.stops);
+    const { countries: uniqueCountries, cities: uniqueCities } = countDestinations(project.stops);
     const countryText = `${uniqueCountries} ${uniqueCountries === 1 ? "Country" : "Countries"}`;
     const cityText = `${uniqueCities} ${uniqueCities === 1 ? "City" : "Cities"}`;
     const distText = `${totalVal.toLocaleString()} ${unitLabel} travelled`;

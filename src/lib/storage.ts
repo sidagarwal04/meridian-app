@@ -1,4 +1,4 @@
-import { THEMES, createProject, defaultStyle, type Account, type Project, type ThemeId, type User } from "./types";
+import { THEMES, defaultStyle, type Account, type Project, type ThemeId, type User } from "./types";
 
 function normalizeProject(project: Project): Project {
   const mergedStyle = { ...defaultStyle(), ...(project?.style ?? {}) };
@@ -58,6 +58,7 @@ const INITIAL_SYNC_DONE = "meridian-initial-sync-done";
 
 let memoryProjects: Project[] | null = null;
 let memoryEmail: string | null = null;
+let pendingCreation: Project | null = null;
 const projectSubscribers = new Set<(projects: Project[]) => void>();
 let activeCloudSync: Promise<Project[]> | null = null;
 
@@ -258,6 +259,7 @@ export function persistSession(user: User, account: Account) {
 export function clearSession() {
   memoryProjects = null;
   memoryEmail = null;
+  pendingCreation = null;
   localStorage.removeItem(SESSION);
 }
 
@@ -508,6 +510,7 @@ export async function getProject(
 
 export async function saveProject(project: Project) {
   const email = currentSessionEmail();
+  if (pendingCreation?.id === project.id) pendingCreation = null;
   const next: Project = normalizeProject({
     ...project,
     ownerEmail: email ?? project.ownerEmail,
@@ -546,8 +549,13 @@ export async function deleteProject(id: string) {
   });
 }
 
-export async function createAndSave(title?: string) {
-  const project = createProject(title);
-  await saveProject(project);
-  return project;
+// Hand the draft to Studio without publishing a new library card or doing I/O
+// on the click path. Studio saves it once the editor has mounted.
+export function stageNewProject(project: Project) {
+  pendingCreation = { ...project, ownerEmail: currentSessionEmail() ?? undefined };
+}
+
+export function getPendingCreation(id: string): Project | null {
+  if (pendingCreation?.id !== id || pendingCreation.ownerEmail !== currentSessionEmail()) return null;
+  return pendingCreation;
 }

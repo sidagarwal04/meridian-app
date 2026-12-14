@@ -3,10 +3,10 @@
 import { geoGraticule, geoNaturalEarth1, geoOrthographic, geoPath, type GeoProjection } from "d3-geo";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { flagEmoji, formatRouteStatsSummary, greatCircle, haversineKm, internationalCountryName } from "@/lib/geo";
-import { drawShaderGlobe } from "@/lib/globeShader";
+import { drawShaderGlobe, onEarthTextureLoad } from "@/lib/globeShader";
 import { drawSatelliteBiomeShading, drawTransportVehicle } from "@/lib/render";
 import { THEMES, transportMeta, type Leg, type Stop, type ThemeId } from "@/lib/types";
-import { isCountryInBounds, loadCountries, type CountryShape } from "@/lib/world";
+import { getLoadedCountriesSync, isCountryInBounds, loadCountries, type CountryShape } from "@/lib/world";
 
 const EDITOR_GRATICULE = geoGraticule()();
 
@@ -20,6 +20,8 @@ export function MapEditor({
   theme,
   color,
   onPick,
+  onEdit,
+  fitRequest,
   onRemove,
   onMove,
   onUpdateStop,
@@ -30,6 +32,8 @@ export function MapEditor({
   theme: ThemeId;
   color: string;
   onPick: (lat: number, lon: number) => void;
+  onEdit: (id: string) => void;
+  fitRequest: number;
   onRemove?: (index: number) => void;
   onMove?: (fromIndex: number, toIndex: number) => void;
   onUpdateStop?: (index: number, patch: { lat: number; lon: number }) => void;
@@ -38,7 +42,7 @@ export function MapEditor({
   const canvasRef = useRef<HTMLCanvasElement>(null);
   const wrapRef = useRef<HTMLDivElement>(null);
   const projectionRef = useRef<GeoProjection | null>(null);
-  const [countries, setCountries] = useState<CountryShape[] | null>(null);
+  const [countries, setCountries] = useState<CountryShape[]>(() => getLoadedCountriesSync() ?? []);
   const [stopImages, setStopImages] = useState<Record<string, HTMLImageElement[]>>({});
 
   // Camera state: projView defaults to "globe" (3D Tilted Satellite Globe like the reference video!)
@@ -121,6 +125,10 @@ export function MapEditor({
         );
       });
     });
+    if (!tasks.length) {
+      setStopImages((previous) => Object.keys(previous).length ? {} : previous);
+      return;
+    }
     Promise.all(tasks).then(() => {
       if (!cancel) setStopImages({ ...next });
     });
@@ -213,13 +221,13 @@ export function MapEditor({
     setSelectedStopId(null);
   }, []);
 
-  // Frame the initial route once on mount when countries load
-  const initialFramed = useRef(false);
+  // Fit on entry and after replacing a destination, never during a pin drag.
+  const lastFit = useRef<number | null>(null);
   useEffect(() => {
-    if (!countries || initialFramed.current) return;
-    initialFramed.current = true;
+    if (lastFit.current === fitRequest) return;
+    lastFit.current = fitRequest;
     fitRoute();
-  }, [countries, fitRoute]);
+  }, [fitRequest, fitRoute]);
 
   // Clear selection if stop was removed
   useEffect(() => {
@@ -271,7 +279,7 @@ export function MapEditor({
   useEffect(() => {
     const canvas = canvasRef.current;
     const wrap = wrapRef.current;
-    if (!canvas || !wrap || !countries) return;
+    if (!canvas || !wrap) return;
 
     const paint = () => {
       const width = Math.max(320, wrap.clientWidth);
@@ -426,7 +434,7 @@ export function MapEditor({
         });
         ctx.fillStyle = palette.land;
         ctx.fill();
-        if (safeZoom <= 4) {
+        if (visibleCountries.length && safeZoom <= 4) {
           ctx.clip();
           drawSatelliteBiomeShading(ctx, projection, Math.min(width, height) * safeZoom, theme);
         }
@@ -653,10 +661,32 @@ export function MapEditor({
       });
     };
 
-    paint();
-    const observer = new ResizeObserver(paint);
+    // Coalesce initial framing, texture load and resize into one draw per frame.
+    let frame = 0;
+    const schedulePaint = () => {
+      if (frame) return;
+      frame = requestAnimationFrame(() => {
+        frame = 0;
+        paint();
+      });
+    };
+    schedulePaint();
+    const unsubscribe = onEarthTextureLoad(schedulePaint);
+    const observer = new ResizeObserver(() => {
+      const ratio = window.devicePixelRatio || 1;
+      if (
+        canvas.width !== Math.round(Math.max(320, wrap.clientWidth) * ratio) ||
+        canvas.height !== Math.round(Math.max(240, wrap.clientHeight) * ratio)
+      ) {
+        schedulePaint();
+      }
+    });
     observer.observe(wrap);
-    return () => observer.disconnect();
+    return () => {
+      cancelAnimationFrame(frame);
+      unsubscribe();
+      observer.disconnect();
+    };
   }, [countries, stops, validStops, legs, theme, color, zoom, pan, projView, globeCenter, selectedStopId, hoveredStopId, stopImages, clampPan]);
 
   const selectedIndex = useMemo(
@@ -880,7 +910,10 @@ export function MapEditor({
             selectedPinPosition
               ? {
                   left: `${Math.max(120, Math.min(Math.max(120, (wrapRef.current?.clientWidth || 360) - 120), selectedPinPosition.x))}px`,
-                  top: `${Math.max(76, Math.min(Math.max(76, (wrapRef.current?.clientHeight || 320) - 16), selectedPinPosition.y - 44))}px`,
+                  top: Math.min(
+                    (wrapRef.current?.clientHeight || 320) - 8,
+                    Math.max(selectedStop.photos.length ? 194 : 138, selectedPinPosition.y - 44)
+                  ),
                 }
               : undefined
           }
@@ -914,6 +947,15 @@ export function MapEditor({
             </div>
           ) : null}
           <div className="map-pin-popover-actions">
+            <button
+              type="button"
+              onClick={() => {
+                onEdit(selectedStop.id);
+                setSelectedStopId(null);
+              }}
+            >
+              ✎ Edit
+            </button>
             {onMove ? (
               <>
                 <button

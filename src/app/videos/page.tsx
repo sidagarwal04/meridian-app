@@ -4,11 +4,11 @@ import Link from "next/link";
 import { useRouter } from "next/navigation";
 import { useEffect, useState } from "react";
 import { useAuth } from "@/components/AuthProvider";
-import { GlobeStage } from "@/components/GlobeStage";
+import { CreateMeridian } from "@/components/CreateMeridian";
+import { GlobeThumbnail } from "@/components/GlobeStage";
 import { PageShell } from "@/components/PageShell";
 import { countUniqueCities, countUniqueCountries, flagEmoji, formatRouteStatsSummary, haversineKm } from "@/lib/geo";
 import {
-  createAndSave,
   deleteProject,
   getCachedProjectsSync,
   getInMemoryProjectsSync,
@@ -26,7 +26,6 @@ export default function Page() {
   const router = useRouter();
   const [projects, setProjects] = useState<Project[]>(() => getInMemoryProjectsSync() ?? []);
   const [loading, setLoading] = useState<boolean>(() => getInMemoryProjectsSync() === null);
-  const [busy, setBusy] = useState(false);
 
   useEffect(() => {
     const cached = getCachedProjectsSync();
@@ -56,26 +55,6 @@ export default function Page() {
     });
   }, [ready, user, router]);
 
-  const create = async () => {
-    setBusy(true);
-    const project = await createAndSave();
-    router.push(`/studio/${project.id}`);
-  };
-
-  const createFromTemplate = async (templateId: string) => {
-    const tpl = TEMPLATES.find((item) => item.id === templateId);
-    if (!tpl) return;
-    setBusy(true);
-    const copy: Project = {
-      ...structuredClone(tpl.project),
-      id: uid("vid"),
-      createdAt: Date.now(),
-      updatedAt: Date.now(),
-    };
-    await saveProject(copy);
-    router.push(`/studio/${copy.id}`);
-  };
-
   const distanceOf = (project: Project) => {
     let km = 0;
     for (let i = 1; i < project.stops.length; i++) {
@@ -99,9 +78,9 @@ export default function Page() {
                 : ""}
             </p>
           </div>
-          <button className="btn primary lg" onClick={create} disabled={busy || !user}>
+          <CreateMeridian className="btn primary lg">
             ✦ + {t("createVideo")}
-          </button>
+          </CreateMeridian>
         </div>
 
         {projects.length > 0 ? (
@@ -109,7 +88,7 @@ export default function Page() {
             {projects.map((project) => (
               <article key={project.id} className="video-card">
                 <Link href={`/studio/${project.id}`} className="card-globe-preview">
-                  <GlobeStage project={project} play="freeze-end" pro size={{ w: 640, h: 360 }} />
+                  <GlobeThumbnail project={project} />
                   <span className="card-theme-badge">{THEMES[project.style.theme]?.label ?? "Earth"}</span>
                 </Link>
                 <div className="video-copy">
@@ -171,10 +150,10 @@ export default function Page() {
           <div className="empty-library-card">
             <span className="feature-icon" style={{ margin: "0 auto" }}>🌍</span>
             <h2>No Meridians yet</h2>
-            <p>Start with a blank globe or pick one of the curated templates below to launch the Studio.</p>
-            <button className="btn primary lg" onClick={create} disabled={busy || !user}>
+            <p>Edit the starter route or pick a curated template below to launch the Studio.</p>
+            <CreateMeridian className="btn primary lg">
               ✦ Create your first Meridian
-            </button>
+            </CreateMeridian>
           </div>
         )}
 
@@ -188,12 +167,10 @@ export default function Page() {
           </div>
           <div className="template-pill-grid">
             {TEMPLATES.map((tpl) => (
-              <button
+              <CreateMeridian
                 key={tpl.id}
-                type="button"
                 className="template-quick-card"
-                disabled={busy}
-                onClick={() => createFromTemplate(tpl.id)}
+                template={tpl.project}
               >
                 <div>
                   <strong>{tpl.title}</strong>
@@ -209,7 +186,7 @@ export default function Page() {
                   </span>
                 </div>
                 <span className="hit-add-pill">Use →</span>
-              </button>
+              </CreateMeridian>
             ))}
           </div>
         </div>

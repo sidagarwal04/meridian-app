@@ -3,17 +3,15 @@
 import Link from "next/link";
 import { useMemo, useState } from "react";
 import { PageShell } from "./PageShell";
-import { GlobeStage } from "./GlobeStage";
+import { CreateMeridian } from "./CreateMeridian";
+import { GlobeStage, GlobeThumbnail } from "./GlobeStage";
 import { HERO_PROJECT, TEMPLATES } from "@/lib/templates";
 import { THEMES, applyTheme, transportMeta, type ThemeId } from "@/lib/types";
 import { countUniqueCities, countUniqueCountries, flagEmoji, formatRouteStatsSummary, haversineKm } from "@/lib/geo";
-import { useAuth } from "./AuthProvider";
 import { useI18n } from "@/lib/i18n";
 
 export function HomeView() {
-  const { user } = useAuth();
   const { t } = useI18n();
-  const createHref = user ? "/videos" : "/login?next=/videos";
 
   const showcaseRoutes = useMemo(
     () => [
@@ -69,9 +67,9 @@ export function HomeView() {
           </p>
 
           <div className="hero-actions">
-            <Link className="btn primary lg" href={createHref}>
+            <CreateMeridian className="btn primary lg">
               ✦ {t("createCta")} →
-            </Link>
+            </CreateMeridian>
             <Link className="btn ghost lg" href="/examples">
               ▶ {t("viewExamples")}
             </Link>
@@ -246,7 +244,7 @@ export function HomeView() {
             return (
               <div key={template.id} className="example-card showcase-card">
                 <div className="card-globe-preview">
-                  <GlobeStage project={template.project} play="freeze-end" pro size={{ w: 640, h: 360 }} />
+                  <GlobeThumbnail project={template.project} />
                   <span className="card-theme-badge">{THEMES[template.project.style.theme].label}</span>
                 </div>
                 <div className="example-copy">
@@ -265,9 +263,9 @@ export function HomeView() {
                   <h2>{template.title}</h2>
                   <p>{template.blurb}</p>
                   <div className="card-footer-actions">
-                    <Link href={createHref} className="btn ghost sm wide">
+                    <CreateMeridian template={template.project} className="btn ghost sm wide">
                       Open in Studio →
-                    </Link>
+                    </CreateMeridian>
                   </div>
                 </div>
               </div>
@@ -285,9 +283,9 @@ export function HomeView() {
             Create unlimited travel map videos with up to 100 places, custom colors, road routing, and 1080p 60fps downloads.
           </p>
           <div className="hero-actions">
-            <Link className="btn primary lg" href={createHref}>
+            <CreateMeridian className="btn primary lg">
               ✦ {t("createVideo")} Now
-            </Link>
+            </CreateMeridian>
             <Link className="btn ghost lg" href="/features">
               Read Feature Guides
             </Link>

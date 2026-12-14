@@ -574,11 +574,9 @@ function getOrCreateGL(): GLState | null {
 let earthTexturePromise: Promise<void> | null = null;
 const earthTextureListeners = new Set<() => void>();
 
-export function onEarthTextureReady(cb: () => void): () => void {
-  if (sharedGL?.hasTex) {
-    cb();
-    return () => {};
-  }
+// Only notify about a future load. Already-loaded textures are used by the initial draw.
+export function onEarthTextureLoad(cb: () => void): () => void {
+  if (sharedGL?.hasTex) return () => {};
   earthTextureListeners.add(cb);
   return () => {
     earthTextureListeners.delete(cb);
