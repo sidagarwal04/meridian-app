@@ -73,13 +73,13 @@ Open [http://localhost:3456](http://localhost:3456).
 
 ## Data & Attribution
 
-Rewind's rotating globe and Web Mercator atlas combine NASA Blue Marble and night imagery via [three-globe](https://github.com/vasturiano/three-globe) with [Natural Earth 1:10m](https://github.com/nvkelso/natural-earth-vector) boundaries, rivers and populated places. The local place index also includes [GeoNames](https://www.geonames.org/) data ([CC BY 4.0](https://creativecommons.org/licenses/by/4.0/)) via `all-the-cities`, filtered to populations of 15,000+ and rounded to four decimal places. No map provider receives Timeline coordinates.
+Rewind's 3D globe uses NASA [Blue Marble](https://visibleearth.nasa.gov/collection/1484/blue-marble) imagery and [GEBCO elevation](https://visibleearth.nasa.gov/images/73934/topography), with city lights from NASA [Black Marble](https://visibleearth.nasa.gov/images/144897/earth-at-night-black-marble-2016-grayscale-maps) and populated places from [Natural Earth 1:10m](https://github.com/nvkelso/natural-earth-vector). Relief, dusk colours and lights are baked ahead of time into 50 local tiles. The browser downloads all of them for every import, so requests don't reveal a route, then decodes only those nearby. The preview and export require WebGL 2. The local place index also includes [GeoNames](https://www.geonames.org/) data ([CC BY 4.0](https://creativecommons.org/licenses/by/4.0/)) via `all-the-cities`, filtered to populations of 15,000+ and rounded to four decimal places. No map provider receives Timeline coordinates.
 
 Trip captions use the nearest indexed town within 25 km of each leg endpoint. Rewind estimates a home base from recurring departure areas and marks the public city centre, not a home address. Returns still contribute mileage, but the home area is excluded from destinations and its country from the count abroad. Other domestic destinations still count. Without a recurring base the recap shows top locations instead.
 
 The home badge displays the country and flag, not the inferred town. Flags are bundled locally from [flag-icons](https://github.com/lipis/flag-icons) ([MIT](public/rewind/flags-LICENSE.txt)).
 
-To regenerate the checked-in assets, install `curl` and `sharp`, then run `npm install --no-save all-the-cities@3.1.0 flag-icons@7.10.0`, `node scripts/rewind-map.mjs` and `node scripts/rewind-flags.mjs`.
+To regenerate the checked-in assets, install `curl` and `sharp`, then run `npm install --no-save all-the-cities@3.1.0 flag-icons@7.10.0`, `node scripts/rewind-globe.mjs`, `node scripts/rewind-map.mjs` and `node scripts/rewind-flags.mjs`.
 
 Country boundaries and land topology come from [Natural Earth](https://www.naturalearthdata.com/) via `world-atlas`. Satellite relief textures use NASA Blue Marble & ETOPO1 elevation data. Place search and reverse geocoding use [OpenStreetMap Nominatim](https://nominatim.org/) alongside a built-in instant gazetteer. Road, bike, and walking geometry uses [OSRM](https://project-osrm.org/). Please follow each service's usage policy.
 

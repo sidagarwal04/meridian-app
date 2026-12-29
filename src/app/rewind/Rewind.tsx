@@ -1,11 +1,13 @@
 "use client";
 
 import { useEffect, useMemo, useRef, useState } from "react";
+import "@fontsource/barlow-condensed/latin-600.css";
 import "@fontsource/barlow-condensed/latin-700.css";
 import "@fontsource/barlow-condensed/latin-800.css";
-import { createIntro, createRenderer, destinationSummary, DURATION, FPS, planFilm, type Atlas, type Film } from "@/lib/rewind/film";
+import { createIntro, createRenderer, destinationSummary, DURATION, FPS, planFilm, routeTiles, type Atlas, type Film } from "@/lib/rewind/film";
 import { createFlag } from "@/lib/rewind/flag";
 import { homeBadge } from "@/lib/rewind/home";
+import { TILE_COLS, TILE_ROWS } from "@/lib/rewind/globe";
 import { REWIND_YEAR } from "@/lib/rewind/period";
 import type { Trip } from "@/lib/rewind/timeline";
 import styles from "./rewind.module.css";
@@ -41,7 +43,7 @@ function Preview({ draw, busy }: { draw: ReturnType<typeof createRenderer>; busy
 
   return (
     <div className={styles.player}>
-      <canvas ref={canvas} width={540} height={960} aria-label="Rewind video preview" />
+      <canvas ref={canvas} width={720} height={1280} aria-label="Rewind video preview" />
       <div className={styles.controls}>
         <button type="button" aria-label="Play" title="Play" disabled={busy || playing} onClick={() => {
           if (time.current >= DURATION) {
@@ -75,6 +77,7 @@ function Preview({ draw, busy }: { draw: ReturnType<typeof createRenderer>; busy
 
 function Recap({ film, atlas, reset }: { film: Film; atlas: Atlas; reset: () => void }) {
   const draw = useMemo(() => createRenderer(film, atlas), [film, atlas]);
+  useEffect(() => draw.dispose, [draw]);
   const { label, flag } = useMemo(() => homeBadge(film.home?.country), [film.home]);
   const flagCanvas = useRef<HTMLCanvasElement>(null);
   useEffect(() => {
@@ -154,26 +157,32 @@ function Recap({ film, atlas, reset }: { film: Film; atlas: Atlas; reset: () => 
   );
 }
 
-async function loadEarth() {
+async function loadImage(name: string) {
   const image = new Image();
-  image.src = "/rewind/earth.webp";
-  await Promise.all([
-    image.decode(),
-    document.fonts.load('700 64px "Barlow Condensed"').catch(() => []),
-    document.fonts.load('800 196px "Barlow Condensed"').catch(() => []),
-  ]);
+  image.src = `/rewind/${name}.webp`;
+  await image.decode();
   return image;
+}
+
+async function loadGlobe() {
+  const [earth, height] = await Promise.all([
+    loadImage("earth"), loadImage("height"),
+    ...[600, 700, 800].map(weight => document.fonts.load(`${weight} 64px "Barlow Condensed"`).catch(() => [])),
+  ]) as HTMLImageElement[];
+  return { earth, height };
 }
 
 function Poster() {
   const canvas = useRef<HTMLCanvasElement>(null);
   useEffect(() => {
     let cancelled = false, frame = 0;
-    loadEarth().then(image => {
+    let dispose = () => {};
+    loadGlobe().then(textures => {
       if (cancelled) return;
       const ctx = canvas.current!.getContext("2d")!;
-      const draw = createIntro(image, String(REWIND_YEAR));
-      const end = 1.9;
+      const draw = createIntro(textures, String(REWIND_YEAR));
+      dispose = draw.dispose;
+      const end = 1.6;
       if (matchMedia("(prefers-reduced-motion: reduce)").matches) return draw(ctx, end);
       const start = performance.now();
       let last = -Infinity;
@@ -186,30 +195,43 @@ function Poster() {
         if (time < end) frame = requestAnimationFrame(tick);
       }
       frame = requestAnimationFrame(tick);
-    }).catch(() => { /* Leave the static title visible if the texture is unavailable. */ });
+    }).catch(() => { /* Leave the static title visible if WebGL or a texture is unavailable. */ });
     return () => {
       cancelled = true;
       cancelAnimationFrame(frame);
+      dispose();
     };
   }, []);
   return (
     <div className={styles.poster} aria-hidden="true">
-      <strong>{REWIND_YEAR}</strong>My Year in Motion
+      <strong>{REWIND_YEAR}</strong>My year in motion
       <canvas ref={canvas} width={540} height={960} />
     </div>
   );
 }
 
-async function loadAtlas(): Promise<Atlas> {
-  const image = new Image();
-  image.src = "/rewind/atlas.webp";
-  const flags = new Image();
-  flags.src = "/rewind/flags.webp";
-  const [places, earth, sheet] = await Promise.all([
-    fetch("/rewind/places.json").then(response => response.json()), loadEarth(),
-    flags.decode().then(() => flags).catch(() => undefined), image.decode(),
+async function loadAtlas() {
+  // Fetch every tile, whatever the route, so the requests reveal nothing
+  // about where someone has been. Only nearby tiles are decoded.
+  const [places, globe, flags, tiles] = await Promise.all([
+    fetch("/rewind/places.json").then(response => response.json()), loadGlobe(),
+    loadImage("flags").catch(() => undefined),
+    Promise.all(Array.from({ length: TILE_COLS * TILE_ROWS }, async (_, i) => {
+      const response = await fetch(`/rewind/tiles/${i}.webp`);
+      if (!response.ok) throw new Error("tile");
+      return response.blob();
+    })),
   ]);
-  return { image, earth, places, flags: sheet };
+  return { ...globe, places, flags, blobs: tiles };
+}
+
+async function plan(trips: Trip[], { blobs, ...atlas }: Awaited<ReturnType<typeof loadAtlas>>) {
+  const film = planFilm(trips, atlas.places);
+  // Each decoded tile needs about 25 MB of GPU memory.
+  const limit = matchMedia("(pointer: coarse)").matches ? 5 : 10;
+  const tiles = new Map(await Promise.all(routeTiles(film, limit).map(async index =>
+    [index, await createImageBitmap(blobs[index])] as const)));
+  return { film, atlas: { ...atlas, tiles } satisfies Atlas };
 }
 
 export function Rewind() {
@@ -218,8 +240,8 @@ export function Rewind() {
   const [dragging, setDragging] = useState(false);
   const [progress, setProgress] = useState<number | null>(null);
   const [error, setError] = useState("");
-  const [data, setData] = useState<{ trips: Trip[]; atlas: Atlas; partial: boolean } | null>(null);
-  const film = useMemo(() => data && planFilm(data.trips, data.atlas.places), [data]);
+  const [data, setData] = useState<{ film: Film; atlas: Atlas; partial: boolean } | null>(null);
+  const film = data?.film;
 
   function reset() {
     worker.current?.terminate();
@@ -252,11 +274,12 @@ export function Rewind() {
       task.terminate();
       if (result.error) return fail(result.error);
       if (!result.trips.length) return fail(`No trips of 5 km or more found in ${REWIND_YEAR}. Choose a Timeline export with paths or activities from ${REWIND_YEAR}.`);
-      const map = await atlas;
+      const loaded = await atlas;
+      const map = loaded && await plan(result.trips, loaded).catch(() => null);
       if (!map) return fail("Couldn’t load the map. Check your connection and select your file again.");
       if (task !== worker.current) return;
       worker.current = null;
-      setData({ trips: result.trips, atlas: map, partial: result.partial });
+      setData({ ...map, partial: result.partial });
       setProgress(null);
     };
     task.postMessage(file);
@@ -307,7 +330,7 @@ export function Rewind() {
         )}
         <div className={styles.note}>Your file stays on this device. No sign-in or cloud upload.</div>
         <div className={styles.spec}>1080 × 1920 &nbsp; / &nbsp; 30 FPS &nbsp; / &nbsp; H.264 MP4</div>
-        <div className={styles.spec}>Approximate place names · Natural Earth &amp; <a href="https://www.geonames.org/">GeoNames</a> (<a href="https://creativecommons.org/licenses/by/4.0/">CC BY 4.0</a>)</div>
+        <div className={styles.spec}>Imagery · NASA &nbsp; / &nbsp; Approximate place names · Natural Earth &amp; <a href="https://www.geonames.org/">GeoNames</a> (<a href="https://creativecommons.org/licenses/by/4.0/">CC BY 4.0</a>)</div>
       </div>
     </section>
   );

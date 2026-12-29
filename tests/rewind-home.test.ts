@@ -76,3 +76,12 @@ test("a return to a nearby airport uses the public city centre, including outsid
   assert.deepEqual(film.home, { name: "Dubai", lon: dxb[1], lat: dxb[2], country: undefined });
   assert.deepEqual(film.top, ["Singapore"]);
 });
+
+test("seaside airports just off the simplified coastline still belong to their country", async t => {
+  t.mock.method(globalThis, "fetch", async (path: string) =>
+    new Response(readFileSync(`public${path.split("?")[0]}`, "utf8")));
+  const trips = await itinerary([["Panaji", 73.83, 15.49], ["Denpasar", 115.167, -8.748], ["Mid-ocean", 80, -30]]);
+  labelCountries(trips, await loadCountries());
+  assert.deepEqual(trips.map(trip => [trip.legs[0].points[0].country, trip.legs[0].points.at(-1)!.country]),
+    [["IN", "ID"], ["ID", undefined]]);
+});

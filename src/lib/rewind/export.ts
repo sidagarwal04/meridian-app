@@ -12,6 +12,16 @@ async function avcConfig() {
   return null;
 }
 
+// Unlike timers, messages aren't throttled to one per second in a hidden tab,
+// so an export keeps its pace while the user is elsewhere.
+function pause() {
+  return new Promise<void>(resolve => {
+    const { port1, port2 } = new MessageChannel();
+    port1.onmessage = () => { port1.close(); resolve(); };
+    port2.postMessage(null);
+  });
+}
+
 export async function exportFilm(
   draw: ReturnType<typeof createRenderer>,
   progress: (percent: number) => void,
@@ -59,10 +69,10 @@ export async function exportFilm(
       }
       if (i % 5 === 0) {
         progress(Math.floor(i * 100 / count));
-        await new Promise(resolve => setTimeout(resolve, 0));
+        await pause();
       }
       while (encoder.encodeQueueSize > 8 && !failure && !signal.aborted) {
-        await new Promise(resolve => setTimeout(resolve, 4));
+        await pause();
       }
     }
     await encoder.flush();

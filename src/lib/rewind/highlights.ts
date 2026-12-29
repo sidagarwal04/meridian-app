@@ -36,6 +36,12 @@ export function highlights(trips: Trip[], places: Place[]) {
 
   const { directions, ...summary } = travelAreas(trips, nearby);
   const visits = new Map<string, number>();
+  const stops = trips.flatMap(trip => trip.legs.map(leg => {
+    const [from, to] = [leg.points[0], leg.points.at(-1)!].map(point => ({
+      name: nearby(point)?.[0], country: point.country,
+    }));
+    return { from, to };
+  }));
   const captions = trips.map((trip, index) => {
     const stops: string[] = [];
     // Only name recorded leg endpoints, never towns flown over or passed by.
@@ -58,5 +64,5 @@ export function highlights(trips: Trip[], places: Place[]) {
   });
   // Without a recurring base, retain the neutral "Top locations" recap.
   const top = summary.home ? summary.top : [...visits].sort((a, b) => b[1] - a[1]).slice(0, 3).map(([name]) => name);
-  return { captions, ...summary, top, directions: directions.flat() };
+  return { captions, ...summary, top, stops, directions: directions.flat() };
 }

@@ -1,10 +1,13 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 import { readTimeline, TimelineImportError } from "../src/lib/rewind/timeline";
-import { calendarPosition, counterFrame, DURATION, FPS, INTRO, planFilm, position, TRAVEL } from "../src/lib/rewind/film";
+import { calendarPosition, counterFrame, DURATION, filmView, FPS, INTRO, planFilm, position, routeTiles, TRAVEL, viewAt } from "../src/lib/rewind/film";
+import { createCamera, unit, type Vec } from "../src/lib/rewind/camera";
 
 const parse = (value: unknown) => readTimeline(new Blob([JSON.stringify(value)]));
 const at = (minutes: number) => new Date(Date.UTC(2026, 0, 15, 0, minutes)).toISOString();
+const radius = (v: Vec) => Math.hypot(...v);
+const near = (a: Vec, b: Vec) => Math.hypot(a[0] - b[0], a[1] - b[1], a[2] - b[2]) < 1e-9;
 const gps = (minutes: number, lon: number, lat = 0) => ({
   timestamp: at(minutes), longitudeE7: lon * 1e7, latitudeE7: lat * 1e7,
 });
@@ -189,13 +192,16 @@ test("sparse paths can span an hour, but merging two records never adds a connec
   assert.equal(Math.round(trips[0].km), 222);
 });
 
-test("film takes the short path over the date line and allocates 25.5 seconds by distance^0.6", async () => {
+test("film takes the short path over the date line and shares moving time by distance^0.6", async () => {
   const film = planFilm(await parse({ locations: [
     gps(0, 179.5), gps(30, -179.5), gps(100, -179.5), gps(130, -175.5),
   ] }));
-  assert.ok(film.scale > 50_000);
   assert.equal(film.tracks.length, 2);
-  assert.ok(Math.abs(film.tracks[0].end - TRAVEL / (1 + 4 ** 0.6)) < 1e-8);
+  assert.ok(film.tracks[0].span < 0.02, "one degree, not a lap of the globe");
+  const [a, b] = film.tracks;
+  assert.ok(Math.abs((b.end - b.start) / (a.end - a.start) - 4 ** 0.6) < 1e-3);
+  assert.ok(b.start > a.end && b.end < TRAVEL, "pauses at each arrival");
+  assert.equal(position(film, (a.end + b.start) / 2).km, a.km);
   assert.equal(position(film, 0).km, 0);
   assert.equal(position(film, DURATION).km, film.km);
   let last = 0;
@@ -251,7 +257,9 @@ test("fast odometer advances every export frame with no hold between rolls", asy
   const film = planFilm(await parse({ locations: [gps(0, 0), gps(30, 5), gps(60, 10)] }));
   let previous = counterFrame(film, 0);
   let crossedThousands = false;
-  for (let i = 1; i <= TRAVEL * FPS; i++) {
+  // Identical values during the final pause are a settled counter, not a roll.
+  const landed = Math.floor(film.tracks[0].end * 4) / 4;
+  for (let i = 1; i <= landed * FPS; i++) {
     const frame = counterFrame(film, i / FPS);
     const sameRoll = frame.from === previous.from;
     if (!sameRoll) assert.equal(frame.from, previous.to);
@@ -261,28 +269,27 @@ test("fast odometer advances every export frame with no hold between rolls", asy
     previous = frame;
   }
   assert.ok(crossedThousands);
-  assert.equal(previous.from, "1,112");
+  assert.equal(counterFrame(film, TRAVEL).from, "1,112");
 });
 
-test("an airborne jet follows a raised arc, easing into and out of the actual airports", async () => {
+test("an airborne jet follows a raised great circle, easing into and out of the actual airports", async () => {
   const trips = await parse([{
     startTime: at(0), endTime: at(180),
     activity: { start: "geo:0,175", end: "geo:0,-175", topCandidate: { type: "flying" } },
   }]);
   const film = planFilm(trips);
-  const start = position(film, 0), middle = position(film, TRAVEL / 2), end = position(film, TRAVEL);
+  const { end: landed } = film.tracks[0];
+  const start = position(film, 0), middle = position(film, landed / 2), end = position(film, landed);
   assert.equal(trips[0].legs[0].points.length, 2);
   assert.ok(film.tracks[0].points.length > 2);
-  assert.deepEqual(start.ground, { x: start.x, y: start.y });
-  assert.deepEqual(end.ground, { x: end.x, y: end.y });
-  assert.ok(middle.ground && middle.y < middle.ground.y);
-  assert.ok(Math.abs(middle.x - 1) < 1e-8, "short path across the date line");
-  assert.ok(start.angle < 0 && end.angle > 0);
-  assert.ok(position(film, TRAVEL * 0.1).km < film.km * 0.1);
-  assert.ok(position(film, TRAVEL * 0.9).km > film.km * 0.9);
+  assert.ok(near(start.v, unit(175, 0)) && near(end.v, unit(-175, 0)));
+  assert.ok(radius(middle.v) > 1.005);
+  assert.ok(middle.v[0] < -1 && Math.abs(middle.v[1]) < 1e-6, "short path across the date line");
+  assert.ok(position(film, landed * 0.1).km < film.km * 0.1);
+  assert.ok(position(film, landed * 0.9).km > film.km * 0.9);
   assert.equal(middle.date, Date.parse(at(90)));
   assert.equal(end.km, trips[0].km);
-  assert.deepEqual(position(film, TRAVEL / 2), middle);
+  assert.deepEqual(position(film, landed / 2), middle);
 });
 
 test("flight interpolation preserves recorded waypoints and does not lift ground travel", async () => {
@@ -294,12 +301,68 @@ test("flight interpolation preserves recorded waypoints and does not lift ground
     startTime: at(130), endTime: at(145),
     activity: { start: "geo:0,10", end: "geo:0,10.1" },
   }]);
-  const film = planFilm(trips);
-  const [air, road] = film.tracks;
+  const [air, road] = planFilm(trips).tracks;
   const waypoint = air.points.find(p => p.time === Date.parse(at(60)));
-  assert.ok(waypoint?.ground && waypoint.ground.y < 0.5);
+  assert.ok(waypoint && radius(waypoint.v) > 1);
   assert.equal(waypoint.km, trips[0].legs[0].points[1].km);
-  assert.equal(air.points.at(-1)!.x, road.points[0].x);
-  assert.equal(air.points.at(-1)!.y, road.points[0].y);
-  assert.equal(position(film, (road.start + road.end) / 2).ground, undefined);
+  assert.ok(near(air.points.at(-1)!.v, road.points[0].v));
+  assert.ok(road.points.every(p => Math.abs(radius(p.v) - 1) < 1e-9));
+});
+
+test("camera centres its target, puts north up and hides the far side of the globe", () => {
+  for (const [lon, lat] of [[77, 28], [-179.9, -40], [10, 89]]) {
+    const camera = createCamera({ target: unit(lon, lat), dist: 0.35, pitch: 0.8 });
+    const p = camera.project(unit(lon, lat));
+    assert.ok(Math.abs(p.x - 540) < 1e-6 && Math.abs(p.y - 900) < 1e-6 && p.visible);
+    assert.ok(camera.project(unit(lon, lat + 0.5)).y < p.y);
+    assert.ok(camera.project(unit(lon + 0.5, lat)).x > p.x);
+    assert.equal(camera.project(unit(lon + 180, -lat)).visible, false);
+  }
+});
+
+test("the camera never jumps, keeps the traveller in frame and climbs for flights", async () => {
+  const hop = (start: number, a: string, b: string, type: string) => ({
+    startTime: at(start), endTime: at(start + 300), activity: { start: `geo:${a}`, end: `geo:${b}`, topCandidate: { type } },
+  });
+  const film = planFilm(await parse([
+    hop(0, "28.6,77.2", "25.3,83", "IN_TRAIN"), hop(400, "25.3,83", "28.6,77.2", "IN_TRAIN"),
+    hop(800, "28.6,77.2", "-8.7,115.2", "FLYING"), hop(1200, "-8.7,115.2", "28.6,77.2", "FLYING"),
+  ]));
+  let previous = createCamera(filmView(film, 0));
+  for (let i = 1; i < DURATION * FPS; i++) {
+    const camera = createCamera(filmView(film, i / FPS));
+    const step = Math.hypot(...camera.eye.map((v, k) => v - previous.eye[k]));
+    assert.ok(step < 0.09 * (0.3 + camera.altitude), `jump at frame ${i}: ${step}`);
+    previous = camera;
+    const time = i / FPS - INTRO;
+    if (time < 0.5 || time > TRAVEL - 0.5) continue;
+    const p = camera.project(position(film, time).v);
+    assert.ok(p.visible && p.x > 60 && p.x < 1020 && p.y > 300 && p.y < 1500, `traveller at ${p.x},${p.y}, frame ${i}`);
+  }
+  const middle = (i: number) => viewAt(film, (film.tracks[i].start + film.tracks[i].end) / 2).dist;
+  assert.ok(middle(2) > middle(0) * 1.8);
+});
+
+test("detailed terrain covers every stop within the GPU limit", async () => {
+  const film = planFilm(await parse([{
+    startTime: at(0), endTime: at(300),
+    activity: { start: "geo:28.6,77.2", end: "geo:-8.7,115.2", topCandidate: { type: "flying" } },
+  }]));
+  const tiles = routeTiles(film, 5);
+  assert.ok(tiles.length <= 5);
+  assert.equal(routeTiles(film, 2).length, 2);
+  assert.ok(tiles.includes(17) && tiles.includes(28));
+});
+
+test("repeat flights fan out between the same airports without changing mileage", async () => {
+  const flight = (start: number, a: string, b: string) => ({
+    startTime: at(start), endTime: at(start + 200), activity: { start: `geo:${a}`, end: `geo:${b}`, topCandidate: { type: "FLYING" } },
+  });
+  const trips = await parse([flight(0, "19,72.8", "25.2,55.3"), flight(300, "25.2,55.3", "19,72.8"), flight(600, "19,72.8", "25.2,55.3")]);
+  const film = planFilm(trips);
+  const [a, b, c] = film.tracks.map(track => position(film, (track.start + track.end) / 2).v);
+  const gap = (p: Vec, q: Vec) => Math.hypot(p[0] - q[0], p[1] - q[1], p[2] - q[2]);
+  assert.ok(gap(a, b) > 0.01 && gap(a, c) > 0.01 && gap(b, c) > 0.02);
+  assert.ok(near(film.tracks[1].points[0].v, unit(55.3, 25.2)) && near(film.tracks[1].points.at(-1)!.v, unit(72.8, 19)));
+  assert.equal(film.km, trips.reduce((sum, trip) => sum + trip.km, 0));
 });

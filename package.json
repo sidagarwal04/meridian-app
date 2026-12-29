@@ -11,7 +11,7 @@
     "start": "next start -p 3456"
   },
   "dependencies": {
-    "@fontsource/barlow-condensed": "^5.3.1",
+    "@fontsource/barlow-condensed": "^6.0.1",
     "@netlify/blobs": "^11.1.4",
     "@streamparser/json": "^0.0.26",
     "d3-geo": "^3.1.1",
