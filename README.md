@@ -77,7 +77,7 @@ Rewind's 3D globe uses NASA [Blue Marble](https://visibleearth.nasa.gov/collecti
 
 Busy years feature up to 12 legs, favouring long journeys and new destinations. Other trips appear as thin lines and still count towards the totals. Captions use the nearest major city, within 60 km for the 60 largest and 35 km for the next 540, or else the nearest indexed town within 25 km. Rewind estimates a home base from recurring departure areas and marks the public city centre, not a home address. Returns still contribute mileage, but the home area is excluded from destinations and its country from the count abroad. Other domestic destinations still count. Without a recurring base the recap shows top locations instead.
 
-The home badge displays the country and flag, not the inferred town. Flags are bundled locally from [flag-icons](https://github.com/lipis/flag-icons) ([MIT](public/rewind/flags-LICENSE.txt)).
+Place labels show the city and its country's flag. Home shows the public city name, never an address. Flags are bundled locally from [flag-icons](https://github.com/lipis/flag-icons) ([MIT](public/rewind/flags-LICENSE.txt)).
 
 To regenerate the checked-in assets, install `curl` and `sharp`, then run `npm install --no-save all-the-cities@3.1.0 flag-icons@7.10.0`, `node scripts/rewind-globe.mjs`, `node scripts/rewind-map.mjs` and `node scripts/rewind-flags.mjs`.
 

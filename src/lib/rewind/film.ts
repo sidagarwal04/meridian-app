@@ -22,7 +22,6 @@ const palette = ["#ffb52e", "#3cc4ff", "#a98bff", "#ff4f7b", "#a6ee3f", "#34dfb6
 const months = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"];
 const number = new Intl.NumberFormat("en-US", { maximumFractionDigits: 0 });
 const date = new Intl.DateTimeFormat("en-GB", { day: "numeric", month: "long", year: "numeric" });
-const day = new Intl.DateTimeFormat("en-GB", { day: "numeric", month: "long" });
 const clamp = (t: number) => Math.min(1, Math.max(0, t));
 const ease = (t: number) => clamp(t) ** 2 * (3 - 2 * clamp(t));
 const mix = (a: number, b: number, t: number) => a + (b - a) * t;
@@ -35,7 +34,7 @@ export type Track = {
   start: number; end: number; offset: number; km: number; span: number; bearing: number;
 };
 type Chapter = { first: number; from: number; color: string; stops: string[]; label: string; date: number };
-type Stop = { at: Vec; label: string; home: boolean; from: number; until: number };
+type Stop = { at: Vec; label: string; country?: string; home: boolean; from: number; until: number };
 export type Atlas = GlobeTextures & { places: Place[]; flags?: CanvasImageSource };
 
 // Compass direction of the first step from one place towards another.
@@ -124,7 +123,6 @@ export type Film = ReturnType<typeof planFilm>;
 
 // Name the stops of the current journey, and only for as long as it lasts.
 function planLabels(film: ReturnType<typeof highlights> & { tracks: Track[]; beats: number[] }) {
-  const homeLabel = homeBadge(film.home?.country).label;
   const homeAt = film.home && unit(film.home.lon, film.home.lat);
   const labels: Stop[] = [];
   film.beats.forEach(i => {
@@ -134,13 +132,16 @@ function planLabels(film: ReturnType<typeof highlights> & { tracks: Track[]; bea
     for (const [stop, home, at] of [
       [from, leaving, track.points[0].v], [to, returning, track.points.at(-1)!.v],
     ] as const) {
-      const label = home ? homeLabel : stop.name;
+      const label = home ? film.home?.name : stop.name;
+      const country = home ? film.home?.country : stop.country;
       if (!label) continue;
       const window = { from: track.start - 0.3, until: track.end + 0.45 };
       const last = labels.findLast(other => other.label === label);
       // Carry a label through consecutive legs instead of blinking.
-      if (last && window.from <= last.until + 0.4) last.until = Math.max(last.until, window.until);
-      else labels.push({ label, home, at: home && homeAt ? homeAt : at, ...window });
+      if (last && window.from <= last.until + 0.4) {
+        last.until = Math.max(last.until, window.until);
+        last.country ??= country;
+      } else labels.push({ label, country, home, at: home && homeAt ? homeAt : at, ...window });
     }
   });
   return labels;
@@ -353,8 +354,9 @@ export function odometer(km: number, perFrame: number) {
 
 // Digits slide through a window with a hard edge, like a real odometer.
 function counter(ctx: Context, film: Film, time: number) {
-  const { km } = position(film, time);
-  const wheels = odometer(km, km - position(film, time - 1 / FPS).km);
+  // Settle on the nearest kilometre, matching the caption and the page.
+  const km = position(film, time).km + 0.5;
+  const wheels = odometer(km, km - 0.5 - position(film, time - 1 / FPS).km);
   const wide = 101, comma = 44;
   // Make room for a new leading digit just before it arrives.
   const digits = wheels.length + ease((km / 10 ** wheels.length - 0.93) / 0.07);
@@ -616,7 +618,7 @@ export function destinationSummary(film: Film) {
   return abroad ? `${destinations} · ${abroad} ${abroad === 1 ? "country" : "countries"} abroad` : destinations;
 }
 
-function placeLabel(ctx: Context, p: Dot, stop: { label: string; home: boolean }, flag: ReturnType<typeof createFlag>, time: number, alpha: number) {
+function placeLabel(ctx: Context, p: Dot, stop: Stop, flag: ReturnType<typeof createFlag>, time: number, alpha: number) {
   ctx.save();
   ctx.globalAlpha *= alpha;
   ctx.strokeStyle = "#ffffffc0";
@@ -629,7 +631,7 @@ function placeLabel(ctx: Context, p: Dot, stop: { label: string; home: boolean }
   ctx.shadowBlur = 9;
   ctx.shadowOffsetY = 2;
   ctx.font = `700 42px ${FONT}`;
-  const room = stop.home && flag ? 58 : 0;
+  const room = flag ? 58 : 0;
   const half = (ctx.measureText(stop.label).width + room) / 2;
   const x = Math.min(WIDTH - half - 24, Math.max(half + 24, p.x));
   text(ctx, stop.label, x + room / 2, p.y - 74, 42);
@@ -701,8 +703,11 @@ export function createRenderer(film: Film, atlas: Atlas) {
   const heightAt = terrainHeight(atlas.height);
   const rest = (v: Vec) => add([0, 0, 0], v, 1.0004 + heightAt(normalize(v)));
   const routes = film.tracks.map(track => track.points.map(p => rest(p.v)));
-  const badge = homeBadge(film.home?.country);
-  const flag = createFlag(atlas.flags, badge.flag);
+  const flags = new Map<string | undefined, ReturnType<typeof createFlag>>();
+  for (const { country } of film.labels) {
+    if (!flags.has(country)) flags.set(country, createFlag(atlas.flags, homeBadge(country).flag));
+  }
+  const flagOf = (stop: Stop) => flags.get(stop.country) ?? null;
   // Many overlapping trips add up to white; dim older ones on busy years.
   const density = Math.min(1, Math.sqrt(16 / film.beats.length));
   const quiet = film.tracks.map((_, i) => i).filter(i => !film.tracks[i].featured);
@@ -712,11 +717,12 @@ export function createRenderer(film: Film, atlas: Atlas) {
   // swap places while the camera is still moving.
   const closing: Stop[] = [];
   const wide = createCamera(film.overview);
+  const halfWidth = (stop: Stop) => stop.label.length * 9.5 + 38; // text plus flag
   for (const stop of [...film.labels].sort((a, b) => Number(b.home) - Number(a.home))) {
     const p = wide.project(rest(stop.at));
     if (closing.length === 9 || closing.some(other => {
       const q = wide.project(rest(other.at));
-      return other.label === stop.label || (Math.abs(p.x - q.x) < 170 && Math.abs(p.y - q.y) < 62);
+      return other.label === stop.label || (Math.abs(p.x - q.x) < halfWidth(stop) + halfWidth(other) && Math.abs(p.y - q.y) < 62);
     })) continue;
     closing.push(stop);
   }
@@ -827,13 +833,13 @@ export function createRenderer(film: Film, atlas: Atlas) {
         if (!alpha || !q.visible) continue;
         // Fade near the headline and caption, never cut.
         const clear = ease((q.y - 610) / 70) * ease((1400 - q.y) / 70) * ease((q.x + 30) / 60) * ease((WIDTH + 30 - q.x) / 60);
-        if (clear) placeLabel(ctx, q, stop, flag, time + 2, alpha * clear);
+        if (clear) placeLabel(ctx, q, stop, flagOf(stop), time + 2, alpha * clear);
       }
       const names = ease((time - TRAVEL - 1.25) / 0.45);
       for (const stop of names ? closing : []) {
         const q = camera.project(rest(stop.at));
         const clear = ease((q.y - 610) / 70);
-        if (q.visible && clear) placeLabel(ctx, q, stop, flag, time + 2, names * clear);
+        if (q.visible && clear) placeLabel(ctx, q, stop, flagOf(stop), time + 2, names * clear);
       }
     }
 
@@ -845,7 +851,7 @@ export function createRenderer(film: Film, atlas: Atlas) {
       ctx.globalAlpha = hud * (1 - recap);
       if (recap < 1) text(ctx, date.format(head.date), 540, 503, 62);
       ctx.globalAlpha = recap;
-      if (recap) text(ctx, `${day.format(film.began)} to ${date.format(film.ended)}`, 540, 503, 62);
+      if (recap) text(ctx, film.years, 540, 503, 62);
       // Each journey's caption fades in with its colour, and out before the next.
       const after = film.chapters[film.chapters.indexOf(chapter) + 1];
       const caption = (chapter.first ? ease((time - chapter.from) / 0.2) : 1) * (after ? 1 - ease((time - after.from + 0.18) / 0.18) : 1);

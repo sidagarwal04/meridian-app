@@ -78,7 +78,7 @@ function Preview({ draw, busy }: { draw: ReturnType<typeof createRenderer>; busy
 function Recap({ film, atlas, reset }: { film: Film; atlas: Atlas; reset: () => void }) {
   const draw = useMemo(() => createRenderer(film, atlas), [film, atlas]);
   useEffect(() => draw.dispose, [draw]);
-  const { label, flag } = useMemo(() => homeBadge(film.home?.country), [film.home]);
+  const { flag } = useMemo(() => homeBadge(film.home?.country), [film.home]);
   const flagCanvas = useRef<HTMLCanvasElement>(null);
   useEffect(() => {
     const cloth = createFlag(atlas.flags, flag);
@@ -129,10 +129,10 @@ function Recap({ film, atlas, reset }: { film: Film; atlas: Atlas; reset: () => 
         <span>{film.count.toLocaleString()} {film.count === 1 ? "trip" : "trips"} · {film.years}</span>
       </div>
       <div className={styles.journey}>
-        {film.home?.country && (
+        {film.home && (
           <strong className={styles.homeBase}>
             {flag && atlas.flags && <canvas aria-hidden="true" ref={flagCanvas} className={styles.flag} width={128} height={120} />}
-            <span>Home base</span> {label}
+            <span>Home base</span> {film.home.name}
           </strong>
         )}
         {film.destinationCount > 0 && <span>{destinationSummary(film)}</span>}

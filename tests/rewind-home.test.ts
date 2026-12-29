@@ -13,7 +13,7 @@ const dxb: Place = ["Dubai", 55.2708, 25.2048];
 const sin: Place = ["Singapore", 103.8198, 1.3521];
 const cities = [blr, bom, dxb, sin];
 
-test("home badges show the country and flag, never the inferred town", () => {
+test("country badges resolve the name and flag", () => {
   assert.deepEqual(homeBadge("IN"), { label: "India", flag: { row: 8, col: 13 } });
   assert.deepEqual(homeBadge("SG"), { label: "Singapore", flag: { row: 18, col: 6 } });
   assert.deepEqual(homeBadge(undefined), { label: "Home", flag: null });
@@ -47,6 +47,7 @@ test("Bengaluru → Dubai → Bengaluru counts one destination, with both flight
   assert.equal(film.count, 2);
   assert.equal(film.km, trips[0].km + trips[1].km);
   assert.ok(film.directions[0].leaving && film.directions[1].returning);
+  assert.deepEqual([...new Set(film.labels.map(l => `${l.label} ${l.country}`))].sort(), ["Bengaluru IN", "Dubai AE"]);
 });
 
 test("a recurring base wins over the first airport, and other domestic cities remain destinations", async () => {
