@@ -8,6 +8,7 @@ Plot the places you visited, pick how you traveled between each leg, attach pola
 
 ## Features
 
+- **Meridian Rewind** — At `/rewind`, choose a Google Maps Timeline JSON (Android, iPhone, Takeout Records or monthly Semantic Location History). Only 2026 locations in your device’s local time are included. Play, pause or scrub through the preview, then download a silent 30-second vertical MP4 (1080×1920, 30 fps). Export requires WebCodecs with H.264 encoding over HTTPS or localhost. The file is processed in a browser worker and never synced to My Meridians. Review your routes before sharing: regular stops may be identifiable.
 - **Installable Mobile PWA (Auto-Updating)** — Install Meridian directly to your home screen on mobile via the built-in install banner (captures native Android/Chrome/Edge `beforeinstallprompt` immediately on first visit and provides guided iOS Safari / mobile browser Home Screen steps) with an auto-updating Service Worker (`sw.js`) that activates new deployments automatically.
 - **Cross-Device Route Sync & Local Photo Privacy** — Routes, stops, transport modes, and style settings sync across your laptop and mobile devices via your Google account (backed by Netlify Blobs, local IndexedDB offline caching, and instant in-memory/snapshot preloading). Personal photos attached to stops are never uploaded to any server and stay strictly in the browser where they were added.
 - **Interactive 2D Route Studio & 3D WebGL Globe** — Plan routes on a fast 2D map editor with country/territory highlighting, drag-and-drop stop ordering, and instant preview on a 3D globe with satellite imagery and topographic relief shading.
@@ -71,6 +72,8 @@ Open [http://localhost:3456](http://localhost:3456).
 - `npm start` — Start the production server on port `3456`
 
 ## Data & Attribution
+
+Rewind uses a local Web Mercator atlas generated from NASA Blue Marble via [three-globe](https://github.com/vasturiano/three-globe) and [Natural Earth 1:10m](https://github.com/nvkelso/natural-earth-vector) country boundaries, state/province lines, rivers and populated places. Run `node scripts/rewind-map.mjs` with `curl` and `sharp` installed to refresh the checked-in assets. No map provider receives Timeline coordinates.
 
 Country boundaries and land topology come from [Natural Earth](https://www.naturalearthdata.com/) via `world-atlas`. Satellite relief textures use NASA Blue Marble & ETOPO1 elevation data. Place search and reverse geocoding use [OpenStreetMap Nominatim](https://nominatim.org/) alongside a built-in instant gazetteer. Road, bike, and walking geometry uses [OSRM](https://project-osrm.org/). Please follow each service's usage policy.
 

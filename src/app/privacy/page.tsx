@@ -48,6 +48,11 @@ const SECTIONS = [
     title: "Clearing Data & Signing Out",
     body: "You are in full control of your local data. Deleting a project in My Meridians or clearing browser site data for this origin permanently removes the videos stored on this device. Signing out immediately ends your Google session on this site.",
   },
+  {
+    num: "06",
+    title: "Rewind & Google Maps Timeline",
+    body: "Rewind reads your Timeline file in this browser. It does not send the file or its coordinates to our servers or third-party map services, and does not save a project in My Meridians. Clear data removes the current preview, not your original file or downloaded MP4. Check the video for sensitive locations and dates before sharing.",
+  },
 ];
 
 export default function Page() {

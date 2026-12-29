@@ -1,0 +1,170 @@
+.rewind {
+  --mint: #86ffdf;
+  --screen: clamp(300px, 37vh, 395px);
+  position: relative;
+  width: min(1040px, 90%);
+  margin: 60px auto 90px;
+  min-height: calc(var(--screen) * 16 / 9 + 56px);
+  display: flex;
+  align-items: center;
+  background: radial-gradient(ellipse at 83% 45%, #1772be22, transparent 50%);
+}
+
+.intro {
+  width: min(520px, calc(100% - var(--screen) - 64px));
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 22px;
+}
+
+.kicker, .spec, .poster span {
+  font: 600 12px/1.5 ui-monospace, monospace;
+  letter-spacing: .12em;
+  color: var(--mint);
+}
+
+.intro h1 {
+  margin: 0;
+  color: white;
+  font-size: clamp(44px, 5.4vw, 78px);
+  letter-spacing: -.07em;
+  line-height: 1.02;
+  text-align: left;
+}
+
+.intro h1 em {
+  font-style: normal;
+  background: linear-gradient(100deg, var(--mint), #70ccff 90%);
+  background-clip: text;
+  color: transparent;
+}
+
+.intro p, .note, .intro details {
+  color: #b5c6dc;
+  font-size: 17px;
+  line-height: 1.65;
+  margin: 0;
+}
+
+.intro details, .intro details p, .note { font-size: 14px; }
+.intro details p { margin-top: 12px; }
+.intro summary { color: white; cursor: pointer; }
+.intro [role="alert"] { color: #ffb4be; font-size: 15px; }
+.intro .partial {
+  color: #ffe1a6;
+  background: #fbbf2410;
+  border-left: 3px solid #fbbf24;
+  padding: 10px 14px;
+  font-size: 14px;
+}
+.spec { color: var(--muted); letter-spacing: .06em; }
+
+.drop {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  width: 100%;
+  border: 1.5px dashed #70e9d594;
+  background: linear-gradient(125deg, #3aebc510, #409ce514);
+  border-radius: 20px;
+  padding: 32px 12px;
+  color: var(--mint);
+  gap: 10px;
+}
+
+.drop > * { pointer-events: none; }
+.drop strong { color: white; font-size: 19px; }
+.drop span { color: #bfd0e4; font-size: 13px; }
+.drop:hover, .drop[data-dragging="true"] { background: #40cfd720; border-color: var(--mint); }
+
+.stage {
+  position: absolute;
+  top: 50%;
+  right: 3%;
+  width: var(--screen);
+  transform: translateY(-50%);
+}
+
+.poster, .player canvas {
+  display: block;
+  width: 100%;
+  aspect-ratio: 9/16;
+  border-radius: 24px;
+  box-shadow: 0 0 0 1px #ffffff29, 0 24px 70px #0009, 0 0 100px #149dcc1c;
+}
+
+.poster {
+  position: relative;
+  overflow: hidden;
+  background:
+    linear-gradient(#031224a6, transparent 34%, #06102a33 50%, #010912ee),
+    url("/rewind/atlas.webp") 74% 41% / 680% auto;
+  padding: 10% 8%;
+  display: flex;
+  flex-direction: column;
+  justify-content: space-between;
+  container-type: inline-size;
+}
+
+.poster span { color: white; }
+.poster svg { position: absolute; top: 4%; left: 0; width: 100%; }
+.poster strong {
+  margin-top: auto;
+  margin-bottom: 10%;
+  font-size: 26cqw;
+  letter-spacing: -.085em;
+  line-height: .9;
+}
+.poster em { color: var(--mint); }
+
+.summary, .actions, .controls, .encoding {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 16px;
+  color: #c1d1e5;
+}
+
+.summary strong { font-size: 34px; color: white; letter-spacing: -.05em; }
+.encoding, .encoding progress { width: 100%; accent-color: var(--mint); }
+.encoding { justify-content: space-between; }
+.controls { margin-top: 14px; flex-wrap: nowrap; gap: 8px; font-size: 14px; }
+.controls input { flex: 1; min-width: 0; accent-color: var(--mint); cursor: pointer; }
+.controls button {
+  display: grid;
+  place-items: center;
+  flex: 0 0 40px;
+  height: 40px;
+  border-radius: 50%;
+  background: var(--mint);
+  color: #062628;
+  border: 1px solid transparent;
+}
+.controls button:disabled { background: var(--bg-elev); color: #94a3b8; border-color: var(--line-strong); opacity: 1; }
+.controls button:enabled:hover { background: #bdffed; }
+.controls button:focus-visible { outline: 2px solid white; outline-offset: 2px; }
+.actions button, .encoding button {
+  background: none;
+  padding: 9px 4px;
+  border: none;
+  color: #cae6ff;
+}
+
+.actions .cta {
+  padding: 16px 25px;
+  border-radius: 14px;
+  background: var(--mint);
+  color: #062628;
+  font-weight: 700;
+}
+.actions .cta:hover { background: #bdffed; }
+
+@media (max-width: 800px) {
+  .rewind { max-width: 510px; margin: 36px auto 60px; min-height: 0; }
+  .intro { width: 100%; gap: 18px; }
+  .stage { position: static; align-self: center; width: min(100%, 310px); transform: none; order: 1; margin-top: 14px; }
+  .intro h1 { font-size: clamp(39px, 10.8vw, 58px); }
+  .intro p { font-size: 16px; }
+  .intro .stage:has(.player) { order: 0; }
+}

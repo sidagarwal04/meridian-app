@@ -61,6 +61,9 @@ export function SiteHeader({ showNav = true }: { showNav?: boolean }) {
           >
             {t("create")}
           </Link>
+          <Link href="/rewind" className={pathname === "/rewind" ? "active" : ""}>
+            Rewind
+          </Link>
           <Link href="/examples" className={pathname === "/examples" ? "active" : ""}>
             {t("viewExamples")}
           </Link>
@@ -81,6 +84,7 @@ export function SiteHeader({ showNav = true }: { showNav?: boolean }) {
         </nav>
       ) : null}
       <div className="header-actions" ref={menuRef}>
+        {showNav && <Link className="mobile-rewind" href="/rewind">Rewind</Link>}
         <a
           href={GITHUB_REPO_URL}
           target="_blank"
