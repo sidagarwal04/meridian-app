@@ -4,7 +4,7 @@ import { REWIND_YEAR, YEAR_END, YEAR_START } from "./period";
 
 type Sample = LatLng & { time: number; path?: number };
 type Activity = { start: number; end: number; flight: boolean; points: Sample[] };
-export type Vertex = Sample & { km: number };
+export type Vertex = Sample & { km: number; country?: string };
 export type Leg = { points: Vertex[]; flight: boolean; km: number };
 export type Trip = { start: number; end: number; km: number; legs: Leg[] };
 type Row = Record<string, unknown>;

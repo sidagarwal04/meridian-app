@@ -1,7 +1,8 @@
-// One-time asset preparation: node scripts/rewind-map.mjs (curl + sharp).
-// The browser only ever downloads the same two local files, regardless of route.
+// One-time asset preparation: node scripts/rewind-map.mjs (see README).
+// The browser downloads the same local files regardless of route.
 import { execFileSync } from "node:child_process";
 import { mkdirSync, writeFileSync } from "node:fs";
+import towns from "all-the-cities";
 import sharp from "sharp";
 
 function download(path) {
@@ -22,11 +23,29 @@ const cities = naturalEarth("populated_places_simple")
   .map(({ properties, geometry: { coordinates: [lon, lat] } }) => [
     properties.name, +lon.toFixed(4), +lat.toFixed(4),
   ]);
+// Keep Natural Earth first for the overview labels. Add smaller GeoNames
+// towns for the much closer matching needed by the trip captions.
+for (const { name, population, loc: { coordinates: [lon, lat] } } of towns) {
+  if (population >= 15000 && Number.isFinite(lon) && Number.isFinite(lat)) {
+    cities.push([name, +lon.toFixed(4), +lat.toFixed(4)]);
+  }
+}
 writeFileSync(`${dir}/places.json`, JSON.stringify(cities));
 
 const image = download("vasturiano/three-globe/master/example/img/earth-blue-marble.jpg");
 const size = 4096;
 const source = await sharp(image).resize(size, size / 2).removeAlpha().sharpen({ sigma: 1.1 }).raw().toBuffer();
+const night = await sharp(download("vasturiano/three-globe/master/example/img/earth-night.jpg"))
+  .resize(size, size / 2).removeAlpha().raw().toBuffer();
+// Isolate the lights from the blue night terrain, then warm them up.
+for (let i = 0; i < source.length; i += 3) {
+  const light = Math.max(0, night[i] - 16) * 2.7;
+  source[i] = Math.min(255, source[i] * 0.91 + light);
+  source[i + 1] = Math.min(255, source[i + 1] * 0.94 + light * 0.82);
+  source[i + 2] = Math.min(255, source[i + 2] + light * 0.53 + 8);
+}
+await sharp(source, { raw: { width: size, height: size / 2, channels: 3 } })
+  .webp({ quality: 90 }).toFile(`${dir}/earth.webp`);
 const mercator = Buffer.alloc(size * size * 3);
 for (let row = 0; row < size; row++) {
   const lat = Math.atan(Math.sinh(Math.PI * (1 - 2 * (row + 0.5) / size)));

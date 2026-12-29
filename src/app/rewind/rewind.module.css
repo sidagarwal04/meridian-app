@@ -18,7 +18,7 @@
   gap: 22px;
 }
 
-.kicker, .spec, .poster span {
+.kicker, .spec {
   font: 600 12px/1.5 ui-monospace, monospace;
   letter-spacing: .12em;
   color: var(--mint);
@@ -59,6 +59,7 @@
   font-size: 14px;
 }
 .spec { color: var(--muted); letter-spacing: .06em; }
+.spec a { text-decoration: underline; }
 
 .drop {
   display: flex;
@@ -97,26 +98,18 @@
 .poster {
   position: relative;
   overflow: hidden;
-  background:
-    linear-gradient(#031224a6, transparent 34%, #06102a33 50%, #010912ee),
-    url("/rewind/atlas.webp") 74% 41% / 680% auto;
-  padding: 10% 8%;
+  background: #010307;
+  color: white;
+  font: 700 20px/1 "Barlow Condensed", sans-serif;
   display: flex;
   flex-direction: column;
-  justify-content: space-between;
+  align-items: center;
+  justify-content: center;
   container-type: inline-size;
 }
 
-.poster span { color: white; }
-.poster svg { position: absolute; top: 4%; left: 0; width: 100%; }
-.poster strong {
-  margin-top: auto;
-  margin-bottom: 10%;
-  font-size: 26cqw;
-  letter-spacing: -.085em;
-  line-height: .9;
-}
-.poster em { color: var(--mint); }
+.poster strong { font-size: 28cqw; font-weight: 800; }
+.poster canvas { position: absolute; inset: 0; width: 100%; }
 
 .summary, .actions, .controls, .encoding {
   display: flex;
@@ -127,6 +120,21 @@
 }
 
 .summary strong { font-size: 34px; color: white; letter-spacing: -.05em; }
+.journey { display: grid; gap: 8px; color: #c1d1e5; }
+.homeBase {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  color: #fff;
+  font-size: 19px;
+}
+.homeBase span { color: #b6cbe3; font-size: 14px; font-weight: 500; }
+.flag {
+  width: 36px;
+  height: auto;
+  transform: rotate(-4deg);
+  filter: drop-shadow(0 3px 4px #0007);
+}
 .encoding, .encoding progress { width: 100%; accent-color: var(--mint); }
 .encoding { justify-content: space-between; }
 .controls { margin-top: 14px; flex-wrap: nowrap; gap: 8px; font-size: 14px; }

@@ -1,9 +1,16 @@
+import { loadCountries } from "../world";
+import { labelCountries } from "./countries";
 import { readTimeline, TimelineImportError } from "./timeline";
 
 self.onmessage = async ({ data }: MessageEvent<File>) => {
   try {
     let partial = false;
+    // Fetch the same local boundary files for every import. If unavailable,
+    // the trip preview still works without an international count.
+    const boundaries = loadCountries().catch(() => null);
     const trips = await readTimeline(data, progress => self.postMessage({ progress }), () => { partial = true; });
+    const countries = await boundaries;
+    if (countries) labelCountries(trips, countries);
     self.postMessage({ trips, partial });
   } catch (error) {
     if (error instanceof TimelineImportError) {

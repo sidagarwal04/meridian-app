@@ -74,8 +74,8 @@ export function getLoadedCountriesSync(): CountryShape[] | null {
 export function loadCountries() {
   if (resolvedCountries) return Promise.resolve(resolvedCountries);
   if (!cache) {
-    // Warm WebGL Earth texture in parallel without blocking country geometry resolution
-    void preloadEarthTexture();
+    // Rewind also loads boundaries in a worker, where Image isn't available.
+    if (typeof Image !== "undefined") void preloadEarthTexture();
     cache = (async () => {
       const [topo, meta] = await Promise.all([
         fetch("/countries-50m.json?v=ind2")

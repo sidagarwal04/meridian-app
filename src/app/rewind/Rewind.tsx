@@ -1,7 +1,11 @@
 "use client";
 
 import { useEffect, useMemo, useRef, useState } from "react";
-import { createRenderer, DURATION, FPS, planFilm, type Atlas, type Film } from "@/lib/rewind/film";
+import "@fontsource/barlow-condensed/latin-700.css";
+import "@fontsource/barlow-condensed/latin-800.css";
+import { createIntro, createRenderer, destinationSummary, DURATION, FPS, planFilm, type Atlas, type Film } from "@/lib/rewind/film";
+import { createFlag } from "@/lib/rewind/flag";
+import { homeBadge } from "@/lib/rewind/home";
 import { REWIND_YEAR } from "@/lib/rewind/period";
 import type { Trip } from "@/lib/rewind/timeline";
 import styles from "./rewind.module.css";
@@ -20,8 +24,10 @@ function Preview({ draw, busy }: { draw: ReturnType<typeof createRenderer>; busy
     const start = performance.now() - time.current * 1000;
     let frame = 0;
     function tick(now: number) {
-      const next = Math.min((now - start) / 1000, DURATION);
-      if (next - time.current >= 1 / FPS || next === DURATION) {
+      // Follow the MP4 frame grid. Comparing successive RAF timestamps
+      // directly drops a frame whenever a 33.33 ms interval is slightly short.
+      const next = Math.min(Math.round((now - start) * FPS / 1000) / FPS, DURATION);
+      if (next > time.current) {
         time.current = next;
         range.value = String(next);
         draw(ctx, next);
@@ -69,6 +75,15 @@ function Preview({ draw, busy }: { draw: ReturnType<typeof createRenderer>; busy
 
 function Recap({ film, atlas, reset }: { film: Film; atlas: Atlas; reset: () => void }) {
   const draw = useMemo(() => createRenderer(film, atlas), [film, atlas]);
+  const { label, flag } = useMemo(() => homeBadge(film.home?.country), [film.home]);
+  const flagCanvas = useRef<HTMLCanvasElement>(null);
+  useEffect(() => {
+    const cloth = createFlag(atlas.flags, flag);
+    const ctx = flagCanvas.current?.getContext("2d");
+    if (!cloth || !ctx) return;
+    ctx.clearRect(0, 0, 128, 120);
+    ctx.drawImage(cloth.frame(0.4), 0, 0);
+  }, [atlas.flags, flag]);
   const active = useRef<AbortController | null>(null);
   const [progress, setProgress] = useState<number | null>(null);
   const [url, setUrl] = useState("");
@@ -110,7 +125,16 @@ function Recap({ film, atlas, reset }: { film: Film; atlas: Atlas; reset: () => 
         <strong>{Math.round(film.km).toLocaleString()} km</strong>
         <span>{film.count.toLocaleString()} {film.count === 1 ? "trip" : "trips"} · {film.years}</span>
       </div>
-      <p>Includes trips of 5 km or more. Check the preview for sensitive locations before sharing.</p>
+      <div className={styles.journey}>
+        {film.home?.country && (
+          <strong className={styles.homeBase}>
+            {flag && atlas.flags && <canvas aria-hidden="true" ref={flagCanvas} className={styles.flag} width={128} height={120} />}
+            <span>Home base</span> {label}
+          </strong>
+        )}
+        {film.destinationCount > 0 && <span>{destinationSummary(film)}</span>}
+        <span className={styles.note}>Review your journey before sharing.</span>
+      </div>
       {progress !== null ? (
         <div className={styles.encoding}>
           <span role="status">Rendering MP4 · {progress}%</span>
@@ -130,23 +154,48 @@ function Recap({ film, atlas, reset }: { film: Film; atlas: Atlas; reset: () => 
   );
 }
 
+async function loadEarth() {
+  const image = new Image();
+  image.src = "/rewind/earth.webp";
+  await Promise.all([
+    image.decode(),
+    document.fonts.load('700 64px "Barlow Condensed"').catch(() => []),
+    document.fonts.load('800 196px "Barlow Condensed"').catch(() => []),
+  ]);
+  return image;
+}
+
 function Poster() {
+  const canvas = useRef<HTMLCanvasElement>(null);
+  useEffect(() => {
+    let cancelled = false, frame = 0;
+    loadEarth().then(image => {
+      if (cancelled) return;
+      const ctx = canvas.current!.getContext("2d")!;
+      const draw = createIntro(image, String(REWIND_YEAR));
+      const end = 1.9;
+      if (matchMedia("(prefers-reduced-motion: reduce)").matches) return draw(ctx, end);
+      const start = performance.now();
+      let last = -Infinity;
+      function tick(now: number) {
+        const time = Math.min(end, (now - start) / 1000);
+        if (time - last >= 1 / FPS || time === end) {
+          draw(ctx, time);
+          last = time;
+        }
+        if (time < end) frame = requestAnimationFrame(tick);
+      }
+      frame = requestAnimationFrame(tick);
+    }).catch(() => { /* Leave the static title visible if the texture is unavailable. */ });
+    return () => {
+      cancelled = true;
+      cancelAnimationFrame(frame);
+    };
+  }, []);
   return (
     <div className={styles.poster} aria-hidden="true">
-      <span>MERIDIAN &nbsp; / &nbsp; REWIND</span>
-      <svg viewBox="0 0 360 500" fill="none">
-        <defs>
-          <linearGradient id="ribbon" x1="0" x2="1" y1="1" y2="0">
-            <stop stopColor="#517eff" /><stop offset=".48" stopColor="#a2fff3" /><stop offset="1" stopColor="#eeff76" />
-          </linearGradient>
-        </defs>
-        {Array.from({ length: 11 }, (_, i) => (
-          <path key={i} d={`M-35 ${395 + i * 6} C520 ${70 + i * 12} -160 ${479 - i * 9} 395 ${21 + i * 5}`}
-            stroke="url(#ribbon)" opacity={1 - i * 0.065} strokeWidth={i === 0 ? 4 : 1.6} />
-        ))}
-      </svg>
-      <strong>In<br /><em>motion.</em></strong>
-      <span>9:16 &nbsp; / &nbsp; 00:{DURATION}</span>
+      <strong>{REWIND_YEAR}</strong>My Year in Motion
+      <canvas ref={canvas} width={540} height={960} />
     </div>
   );
 }
@@ -154,10 +203,13 @@ function Poster() {
 async function loadAtlas(): Promise<Atlas> {
   const image = new Image();
   image.src = "/rewind/atlas.webp";
-  const [places] = await Promise.all([
-    fetch("/rewind/places.json").then(response => response.json()), image.decode(),
+  const flags = new Image();
+  flags.src = "/rewind/flags.webp";
+  const [places, earth, sheet] = await Promise.all([
+    fetch("/rewind/places.json").then(response => response.json()), loadEarth(),
+    flags.decode().then(() => flags).catch(() => undefined), image.decode(),
   ]);
-  return { image, places };
+  return { image, earth, places, flags: sheet };
 }
 
 export function Rewind() {
@@ -167,7 +219,7 @@ export function Rewind() {
   const [progress, setProgress] = useState<number | null>(null);
   const [error, setError] = useState("");
   const [data, setData] = useState<{ trips: Trip[]; atlas: Atlas; partial: boolean } | null>(null);
-  const film = useMemo(() => data && planFilm(data.trips), [data]);
+  const film = useMemo(() => data && planFilm(data.trips, data.atlas.places), [data]);
 
   function reset() {
     worker.current?.terminate();
@@ -255,6 +307,7 @@ export function Rewind() {
         )}
         <div className={styles.note}>Your file stays on this device. No sign-in or cloud upload.</div>
         <div className={styles.spec}>1080 × 1920 &nbsp; / &nbsp; 30 FPS &nbsp; / &nbsp; H.264 MP4</div>
+        <div className={styles.spec}>Approximate place names · Natural Earth &amp; <a href="https://www.geonames.org/">GeoNames</a> (<a href="https://creativecommons.org/licenses/by/4.0/">CC BY 4.0</a>)</div>
       </div>
     </section>
   );

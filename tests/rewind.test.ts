@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 import { readTimeline, TimelineImportError } from "../src/lib/rewind/timeline";
-import { DURATION, FPS, planFilm, position, TRAVEL } from "../src/lib/rewind/film";
+import { calendarPosition, counterFrame, DURATION, FPS, INTRO, planFilm, position, TRAVEL } from "../src/lib/rewind/film";
 
 const parse = (value: unknown) => readTimeline(new Blob([JSON.stringify(value)]));
 const at = (minutes: number) => new Date(Date.UTC(2026, 0, 15, 0, minutes)).toISOString();
@@ -204,4 +204,102 @@ test("film takes the short path over the date line and allocates 25.5 seconds by
     assert.ok(km >= last && km <= film.km);
     last = km;
   }
+});
+
+test("trip captions follow leg order and top locations count a town once per trip", async () => {
+  const trips = await parse({ locations: [
+    gps(0, 0), gps(15, 0.5), gps(30, 1),
+    gps(120, 1), gps(150, 2),
+  ] });
+  const film = planFilm(trips, [["Start", 0, 0], ["Passing", 0.5, 0], ["Hub", 1, 0], ["End", 2, 0]]);
+  assert.deepEqual(film.captions.map(c => c.label), ["Start → Hub", "Hub → End"]);
+  assert.deepEqual(film.top, ["Hub", "Start", "End"]);
+  assert.equal(film.captions[0].km, trips[0].km);
+  assert.equal(planFilm(trips, [["Far away", 4, 4]]).captions[0].label, "Trip 1");
+});
+
+test("multi-leg labels preserve the intermediate stop and find nearby towns over the date line", async () => {
+  const trips = await parse([
+    { timelinePath: [{ time: at(0), point: "geo:0,179" }, { time: at(15), point: "geo:0,179.96" }] },
+    { timelinePath: [{ time: at(20), point: "geo:0,-179.95" }, { time: at(45), point: "geo:0,-179" }] },
+  ]);
+  const film = planFilm(trips, [["A", 179, 0], ["B", -179.99, 0], ["C", -179, 0]]);
+  assert.equal(film.captions[0].label, "A → B → C");
+  assert.deepEqual(film.top, ["A", "B", "C"]);
+});
+
+test("month rail uses the local calendar and each month's actual length", () => {
+  const local = (month: number, day: number) => new Date(2026, month, day).getTime();
+  assert.equal(calendarPosition(local(0, 1)), 0);
+  assert.equal(calendarPosition(local(1, 15)), 1.5);
+  assert.equal(calendarPosition(local(7, 1)), 7);
+  assert.ok(calendarPosition(local(12, 1) - 1) < 12);
+});
+
+test("odometer rolls on the travel clock, supports seeking, and settles before the final frame", async () => {
+  const film = planFilm(await parse({ locations: [gps(0, 0), gps(30, 5), gps(60, 10)] }));
+  assert.equal(counterFrame(film, -INTRO).from, "0");
+  const rolling = counterFrame(film, 0.1);
+  assert.notEqual(rolling.from, rolling.to);
+  assert.ok(rolling.progress > 0 && rolling.progress < 1);
+  assert.ok(INTRO + TRAVEL < DURATION);
+  assert.deepEqual(counterFrame(film, DURATION - INTRO - 1 / FPS), { from: "1,112", to: "1,112", progress: 0 });
+  assert.deepEqual(counterFrame(film, 0.1), rolling);
+});
+
+test("fast odometer advances every export frame with no hold between rolls", async () => {
+  const film = planFilm(await parse({ locations: [gps(0, 0), gps(30, 5), gps(60, 10)] }));
+  let previous = counterFrame(film, 0);
+  let crossedThousands = false;
+  for (let i = 1; i <= TRAVEL * FPS; i++) {
+    const frame = counterFrame(film, i / FPS);
+    const sameRoll = frame.from === previous.from;
+    if (!sameRoll) assert.equal(frame.from, previous.to);
+    const advance = frame.progress - previous.progress + (sameRoll ? 0 : 1);
+    assert.ok(advance > 0 && advance <= 1 / 7, `unexpected step at frame ${i}: ${advance}`);
+    if (!frame.from.includes(",") && frame.to.includes(",")) crossedThousands = true;
+    previous = frame;
+  }
+  assert.ok(crossedThousands);
+  assert.equal(previous.from, "1,112");
+});
+
+test("an airborne jet follows a raised arc, easing into and out of the actual airports", async () => {
+  const trips = await parse([{
+    startTime: at(0), endTime: at(180),
+    activity: { start: "geo:0,175", end: "geo:0,-175", topCandidate: { type: "flying" } },
+  }]);
+  const film = planFilm(trips);
+  const start = position(film, 0), middle = position(film, TRAVEL / 2), end = position(film, TRAVEL);
+  assert.equal(trips[0].legs[0].points.length, 2);
+  assert.ok(film.tracks[0].points.length > 2);
+  assert.deepEqual(start.ground, { x: start.x, y: start.y });
+  assert.deepEqual(end.ground, { x: end.x, y: end.y });
+  assert.ok(middle.ground && middle.y < middle.ground.y);
+  assert.ok(Math.abs(middle.x - 1) < 1e-8, "short path across the date line");
+  assert.ok(start.angle < 0 && end.angle > 0);
+  assert.ok(position(film, TRAVEL * 0.1).km < film.km * 0.1);
+  assert.ok(position(film, TRAVEL * 0.9).km > film.km * 0.9);
+  assert.equal(middle.date, Date.parse(at(90)));
+  assert.equal(end.km, trips[0].km);
+  assert.deepEqual(position(film, TRAVEL / 2), middle);
+});
+
+test("flight interpolation preserves recorded waypoints and does not lift ground travel", async () => {
+  const trips = await parse([{
+    startTime: at(0), endTime: at(120),
+    activity: { start: "geo:0,0", end: "geo:0,10", topCandidate: { type: "flying" } },
+    timelinePath: [{ point: "geo:1,5", time: at(60) }],
+  }, {
+    startTime: at(130), endTime: at(145),
+    activity: { start: "geo:0,10", end: "geo:0,10.1" },
+  }]);
+  const film = planFilm(trips);
+  const [air, road] = film.tracks;
+  const waypoint = air.points.find(p => p.time === Date.parse(at(60)));
+  assert.ok(waypoint?.ground && waypoint.ground.y < 0.5);
+  assert.equal(waypoint.km, trips[0].legs[0].points[1].km);
+  assert.equal(air.points.at(-1)!.x, road.points[0].x);
+  assert.equal(air.points.at(-1)!.y, road.points[0].y);
+  assert.equal(position(film, (road.start + road.end) / 2).ground, undefined);
 });
