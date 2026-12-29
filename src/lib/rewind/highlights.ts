@@ -17,6 +17,23 @@ export function highlights(trips: Trip[], places: Place[]) {
   const matched = new Map<Vertex, Place | undefined>();
   function nearby(point: Vertex) {
     if (matched.has(point)) return matched.get(point);
+    // Airports and suburbs take the name people use for the whole city. The
+    // index lists cities by population, so its order gives their importance.
+    for (const [from, to, reach] of [[0, 60, 60], [60, 600, 35]]) {
+      let city: Place | undefined, closest = reach;
+      for (const place of places.slice(from, to)) {
+        if (Math.abs(place[2] - point.lat) > 0.6) continue;
+        const km = haversineKm(point, { lon: place[1], lat: place[2] });
+        if (km < closest) {
+          closest = km;
+          city = place;
+        }
+      }
+      if (city) {
+        matched.set(point, city);
+        return city;
+      }
+    }
     let distance = 25;
     let match: Place | undefined;
     for (let row = Math.floor(point.lat) - 1; row <= Math.floor(point.lat) + 1; row++) {

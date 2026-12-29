@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 import { readTimeline, TimelineImportError } from "../src/lib/rewind/timeline";
-import { calendarPosition, counterFrame, DURATION, filmView, FPS, INTRO, planFilm, position, routeTiles, TRAVEL, viewAt } from "../src/lib/rewind/film";
+import { calendarPosition, DURATION, filmView, FPS, INTRO, odometer, planFilm, position, routeTiles, TRAVEL, viewAt } from "../src/lib/rewind/film";
 import { createCamera, unit, type Vec } from "../src/lib/rewind/camera";
 
 const parse = (value: unknown) => readTimeline(new Blob([JSON.stringify(value)]));
@@ -192,16 +192,16 @@ test("sparse paths can span an hour, but merging two records never adds a connec
   assert.equal(Math.round(trips[0].km), 222);
 });
 
-test("film takes the short path over the date line and shares moving time by distance^0.6", async () => {
+test("film takes the short path over the date line and gives longer legs more time", async () => {
   const film = planFilm(await parse({ locations: [
     gps(0, 179.5), gps(30, -179.5), gps(100, -179.5), gps(130, -175.5),
   ] }));
   assert.equal(film.tracks.length, 2);
   assert.ok(film.tracks[0].span < 0.02, "one degree, not a lap of the globe");
   const [a, b] = film.tracks;
-  assert.ok(Math.abs((b.end - b.start) / (a.end - a.start) - 4 ** 0.6) < 1e-3);
+  assert.ok(b.end - b.start > a.end - a.start);
   assert.ok(b.start > a.end && b.end < TRAVEL, "pauses at each arrival");
-  assert.equal(position(film, (a.end + b.start) / 2).km, a.km);
+  assert.equal(position(film, a.end).km, a.km);
   assert.equal(position(film, 0).km, 0);
   assert.equal(position(film, DURATION).km, film.km);
   let last = 0;
@@ -242,34 +242,24 @@ test("month rail uses the local calendar and each month's actual length", () => 
   assert.ok(calendarPosition(local(12, 1) - 1) < 12);
 });
 
-test("odometer rolls on the travel clock, supports seeking, and settles before the final frame", async () => {
+test("odometer carries cleanly, never runs backwards and settles on the exact total", async () => {
+  const read = (km: number) => odometer(km, 0.02).map(w => w.digit).reverse().join("");
+  assert.equal(read(0), "0");
+  assert.equal(read(1999.5), "1999");
+  assert.equal(read(2000), "2000");
+  const carrying = odometer(1999.95, 0.01);
+  assert.ok(carrying.every(w => w.roll > 0.4), "all wheels turn together into 2,000");
+  assert.ok(odometer(1950, 0.01).slice(2).every(w => !w.roll), "slow wheels hold still");
+  assert.equal(odometer(52000, 120)[0].rush, 1);
+  assert.equal(odometer(52000, 120)[4].rush, 0);
   const film = planFilm(await parse({ locations: [gps(0, 0), gps(30, 5), gps(60, 10)] }));
-  assert.equal(counterFrame(film, -INTRO).from, "0");
-  const rolling = counterFrame(film, 0.1);
-  assert.notEqual(rolling.from, rolling.to);
-  assert.ok(rolling.progress > 0 && rolling.progress < 1);
-  assert.ok(INTRO + TRAVEL < DURATION);
-  assert.deepEqual(counterFrame(film, DURATION - INTRO - 1 / FPS), { from: "1,112", to: "1,112", progress: 0 });
-  assert.deepEqual(counterFrame(film, 0.1), rolling);
-});
-
-test("fast odometer advances every export frame with no hold between rolls", async () => {
-  const film = planFilm(await parse({ locations: [gps(0, 0), gps(30, 5), gps(60, 10)] }));
-  let previous = counterFrame(film, 0);
-  let crossedThousands = false;
-  // Identical values during the final pause are a settled counter, not a roll.
-  const landed = Math.floor(film.tracks[0].end * 4) / 4;
-  for (let i = 1; i <= landed * FPS; i++) {
-    const frame = counterFrame(film, i / FPS);
-    const sameRoll = frame.from === previous.from;
-    if (!sameRoll) assert.equal(frame.from, previous.to);
-    const advance = frame.progress - previous.progress + (sameRoll ? 0 : 1);
-    assert.ok(advance > 0 && advance <= 1 / 7, `unexpected step at frame ${i}: ${advance}`);
-    if (!frame.from.includes(",") && frame.to.includes(",")) crossedThousands = true;
-    previous = frame;
+  let last = 0;
+  for (let i = 0; i < DURATION * FPS; i++) {
+    const { km } = position(film, i / FPS - INTRO);
+    assert.ok(km >= last);
+    last = km;
   }
-  assert.ok(crossedThousands);
-  assert.equal(counterFrame(film, TRAVEL).from, "1,112");
+  assert.equal(last, film.km);
 });
 
 test("an airborne jet follows a raised great circle, easing into and out of the actual airports", async () => {
@@ -278,18 +268,19 @@ test("an airborne jet follows a raised great circle, easing into and out of the 
     activity: { start: "geo:0,175", end: "geo:0,-175", topCandidate: { type: "flying" } },
   }]);
   const film = planFilm(trips);
-  const { end: landed } = film.tracks[0];
-  const start = position(film, 0), middle = position(film, landed / 2), end = position(film, landed);
+  const { start: departed, end: landed } = film.tracks[0];
+  const during = (t: number) => position(film, departed + (landed - departed) * t);
+  const start = during(0), middle = during(0.5), end = during(1);
   assert.equal(trips[0].legs[0].points.length, 2);
   assert.ok(film.tracks[0].points.length > 2);
   assert.ok(near(start.v, unit(175, 0)) && near(end.v, unit(-175, 0)));
   assert.ok(radius(middle.v) > 1.005);
   assert.ok(middle.v[0] < -1 && Math.abs(middle.v[1]) < 1e-6, "short path across the date line");
-  assert.ok(position(film, landed * 0.1).km < film.km * 0.1);
-  assert.ok(position(film, landed * 0.9).km > film.km * 0.9);
+  assert.ok(during(0.1).km < film.km * 0.1);
+  assert.ok(during(0.9).km > film.km * 0.9);
   assert.equal(middle.date, Date.parse(at(90)));
   assert.equal(end.km, trips[0].km);
-  assert.deepEqual(position(film, landed / 2), middle);
+  assert.deepEqual(during(0.5), middle);
 });
 
 test("flight interpolation preserves recorded waypoints and does not lift ground travel", async () => {
@@ -365,4 +356,54 @@ test("repeat flights fan out between the same airports without changing mileage"
   assert.ok(gap(a, b) > 0.01 && gap(a, c) > 0.01 && gap(b, c) > 0.02);
   assert.ok(near(film.tracks[1].points[0].v, unit(55.3, 25.2)) && near(film.tracks[1].points.at(-1)!.v, unit(72.8, 19)));
   assert.equal(film.km, trips.reduce((sum, trip) => sum + trip.km, 0));
+});
+
+test("a year of hundreds of trips becomes a dozen steady scenes with every kilometre counted", async () => {
+  const places: Record<string, string> = {
+    home: "12.97,77.59", office: "12.78,77.7", airport: "13.2,77.71", dubai: "25.25,55.36", singapore: "1.36,103.99",
+    delhi: "28.56,77.1", mumbai: "19.09,72.87", tokyo: "35.77,140.39", manila: "14.51,121.02", berlin: "52.36,13.5",
+    copenhagen: "55.62,12.65", seoul: "37.46,126.44", bangkok: "13.69,100.75",
+  };
+  const route: string[] = ["home"];
+  for (const [i, away] of [["dubai"], ["singapore"], ["delhi", "mumbai"], ["manila"], ["singapore"], ["tokyo", "delhi"], ["mumbai"],
+    ["dubai"], ["berlin", "copenhagen"], ["mumbai"], ["seoul", "singapore"], ["delhi"], ["bangkok"], ["mumbai"]].entries()) {
+    for (let k = 0; k < 10 + i % 3; k++) route.push("office", "home");
+    route.push("airport", ...away, "airport", "home");
+  }
+  const local = new Set(["home", "office", "airport"]);
+  const segments = route.slice(1).map((to, i) => ({
+    startTime: at(i * 1000), endTime: at(i * 1000 + 400),
+    activity: { start: `geo:${places[route[i]]}`, end: `geo:${places[to]}`, topCandidate: { type: local.has(route[i]) && local.has(to) ? "IN_BUS" : "FLYING" } },
+  }));
+  const trips = await parse(segments);
+  assert.ok(trips.length > 300);
+  const film = planFilm(trips, [["Bengaluru", 77.59, 12.97], ["Dubai", 55.3, 25.2], ["Singapore", 103.8, 1.35], ["Delhi", 77.2, 28.6],
+    ["Mumbai", 72.87, 19.07], ["Tokyo", 139.7, 35.7], ["Manila", 121, 14.6], ["Berlin", 13.4, 52.5], ["Seoul", 127, 37.5], ["Bangkok", 100.5, 13.75], ["Copenhagen", 12.57, 55.68]]);
+  assert.equal(film.home?.name, "Bengaluru");
+  assert.ok(film.beats.length >= 8 && film.beats.length <= 12);
+  assert.ok(film.beats.every(i => film.tracks[i].end - film.tracks[i].start > 0.9));
+  assert.ok(film.chapters.every(chapter => !chapter.label.includes("Bengaluru")), "the airport and office are Home");
+  assert.equal(position(film, TRAVEL).km, trips.reduce((sum, trip) => sum + trip.km, 0));
+
+  let captions = 0, label = "";
+  let previous = createCamera(filmView(film, INTRO)), turns = 0, direction = 0;
+  for (let i = 1; i <= (TRAVEL - 0.7) * FPS; i++) {
+    const time = i / FPS;
+    const view = filmView(film, INTRO + time), camera = createCamera(view);
+    const head = position(film, time);
+    const chapter = film.chapters.findLast(c => c.first <= head.beat)!;
+    if (chapter.label !== label) captions++;
+    label = chapter.label;
+    const track = film.tracks[head.index];
+    if (time >= track.start && time <= track.end) {
+      const p = camera.project(head.v);
+      assert.ok(p.visible && p.x > 100 && p.x < 980 && p.y > 480 && p.y < 1400, `traveller lost at ${time}: ${p.x},${p.y}`);
+    }
+    const climb = Math.sign(camera.altitude - previous.altitude);
+    if (climb && direction && climb !== direction) turns++;
+    direction = climb || direction;
+    previous = camera;
+  }
+  assert.ok(captions <= 12, `${captions} captions`);
+  assert.ok(turns / TRAVEL < 1.6, `camera changes height ${turns} times`);
 });

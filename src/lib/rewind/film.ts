@@ -6,6 +6,7 @@ import { createFlag } from "./flag";
 import { cruiseHeight, curvedVertices } from "./flight";
 import { createGlobe, RELIEF, TILE_COLS, TILE_ROWS, type GlobeTextures } from "./globe";
 import { highlights, type Place } from "./highlights";
+import { chooseLegs, schedule } from "./story";
 import { homeBadge } from "./home";
 import type { Trip } from "./timeline";
 
@@ -28,10 +29,12 @@ const mix = (a: number, b: number, t: number) => a + (b - a) * t;
 const degrees = (angle: number) => angle * Math.PI / 180;
 
 type Fix = { v: Vec; km: number; time: number };
-type Track = {
-  points: Fix[]; color: string; trip: number; flight: boolean;
+// Featured legs are animated. The rest appear quietly between them.
+export type Track = {
+  points: Fix[]; color: string; trip: number; flight: boolean; featured: boolean;
   start: number; end: number; offset: number; km: number; span: number; bearing: number;
 };
+type Chapter = { first: number; from: number; color: string; stops: string[]; label: string; date: number };
 type Stop = { at: Vec; label: string; home: boolean; from: number; until: number };
 export type Atlas = GlobeTextures & { places: Place[]; flags?: CanvasImageSource };
 
@@ -58,18 +61,12 @@ function sidestep(from: { lon: number; lat: number }, to: { lon: number; lat: nu
 export function planFilm(trips: Trip[], index: Place[] = []) {
   // Drop transliteration macrons (Kārkala, Tōkyō); keep other accents.
   const places = index.map(([name, lon, lat]): Place => [name.normalize("NFD").replace(/\u0304/g, "").normalize("NFC"), lon, lat]);
-  const weight = trips.reduce((sum, t) => sum + t.km ** 0.6, 0);
-  // Pause at each arrival, but never spend over a fifth of the film waiting.
-  const hold = Math.min(0.6, TRAVEL * 0.2 / trips.length);
-  const moving = TRAVEL - hold * trips.length;
   const tracks: Track[] = [];
   const repeats = new Map<string, number>();
-  let offset = 0, start = 0, longest = 0;
+  let offset = 0, longest = 0;
   for (const [trip, t] of trips.entries()) {
     longest = Math.max(longest, t.km);
-    const seconds = moving * t.km ** 0.6 / weight;
     for (const leg of t.legs) {
-      const end = start + seconds * leg.km / t.km;
       const bow = leg.flight ? sidestep(leg.points[0], leg.points.at(-1)!, repeats) : null;
       const points = curvedVertices(leg.points, leg.flight).map(({ lon, lat, time, km }) => {
         const v = unit(lon, lat, 1 + (leg.flight ? cruiseHeight(km / leg.km, leg.km) : 0));
@@ -77,38 +74,61 @@ export function planFilm(trips: Trip[], index: Place[] = []) {
       });
       const first = points[0].v;
       const span = points.reduce((far, p) => Math.max(far, Math.hypot(...add(p.v, first, -1))), 0);
-      tracks.push({ trip, points, color: palette[trip % palette.length], flight: leg.flight, start, end, offset, km: leg.km, span, bearing: bearing(first, points.at(-1)!.v) });
-      start = end;
+      tracks.push({
+        trip, points, color: "", flight: leg.flight, featured: false, start: 0, end: 0,
+        offset, km: leg.km, span, bearing: bearing(first, points.at(-1)!.v),
+      });
       offset += leg.km;
     }
-    start += hold;
   }
   const summary = highlights(trips, places);
+  const featured = chooseLegs(tracks, summary);
+  const beats = schedule(tracks, featured, TRAVEL);
+  // Featured legs of one trip share a caption, a colour and a running total.
+  const chapters: Chapter[] = [];
+  beats.forEach((index, i) => {
+    const track = tracks[index];
+    const { leaving, returning } = summary.directions[index];
+    const from = leaving ? "Home" : summary.stops[index].from.name;
+    const to = returning ? "Home" : summary.stops[index].to.name;
+    let chapter = chapters.at(-1);
+    if (!chapter || tracks[beats[i - 1]].trip !== track.trip) {
+      chapter = { first: i, from: track.start, color: palette[chapters.length % palette.length], stops: [], label: "", date: track.points[0].time };
+      chapters.push(chapter);
+    }
+    track.color = chapter.color;
+    for (const name of [from, to]) if (name && name !== chapter.stops.at(-1)) chapter.stops.push(name);
+  });
+  for (const chapter of chapters) {
+    const { stops } = chapter;
+    const route = stops.length <= 3 ? stops : [stops[0], stops[Math.floor(stops.length / 2)], stops.at(-1)!];
+    chapter.label = route.filter((name, i) => name !== route[i - 1]).join(" → ");
+  }
+  let color = palette[0];
+  for (const track of tracks) {
+    if (track.featured) color = track.color;
+    else track.color = color;
+  }
   const first = new Date(trips[0].start).getFullYear();
   const last = new Date(trips.at(-1)!.end).getFullYear();
   const film = {
-    ...summary, tracks, km: offset, count: trips.length, longest,
+    ...summary, tracks, beats, chapters, km: offset, count: trips.length, longest,
     years: first === last ? String(first) : `${first}–${last}`,
-    start: tracks[0].points[0].v,
-    trips: trips.map(({ start, end, legs }, i) => {
-      const own = tracks.filter(track => track.trip === i);
-      return {
-        start, end, color: own[0].color, from: own[0].start, until: own.at(-1)!.end, offset: own[0].offset,
-        flight: legs.some(leg => leg.flight),
-      };
-    }),
+    start: tracks[beats[0]].points[0].v,
+    began: trips[0].start, ended: trips.at(-1)!.end,
   };
   return { ...film, labels: planLabels(film), overview: planOverview(tracks) };
 }
 
 export type Film = ReturnType<typeof planFilm>;
 
-// Name the stops of the current trip, and only for as long as it lasts.
-function planLabels(film: ReturnType<typeof highlights> & { tracks: Track[] }) {
+// Name the stops of the current journey, and only for as long as it lasts.
+function planLabels(film: ReturnType<typeof highlights> & { tracks: Track[]; beats: number[] }) {
   const homeLabel = homeBadge(film.home?.country).label;
   const homeAt = film.home && unit(film.home.lon, film.home.lat);
   const labels: Stop[] = [];
-  film.tracks.forEach((track, i) => {
+  film.beats.forEach(i => {
+    const track = film.tracks[i];
     const { leaving, returning } = film.directions[i];
     const { from, to } = film.stops[i];
     for (const [stop, home, at] of [
@@ -143,74 +163,102 @@ function planOverview(tracks: Track[]): View {
     const camera = createCamera(view);
     if (points.every(v => {
       const p = camera.project(v);
-      return p.visible && p.x > 90 && p.x < 990 && p.y > 600 && p.y < 1330;
+      return p.visible && p.x > 90 && p.x < 990 && p.y > 690 && p.y < 1330;
     })) break;
   }
   return view;
 }
 
-export function position(film: { tracks: Track[] }, time: number) {
-  let lo = 0, hi = film.tracks.length - 1;
-  while (lo < hi) {
-    const mid = (lo + hi + 1) >> 1;
-    if (film.tracks[mid].start <= time) lo = mid;
-    else hi = mid - 1;
-  }
-  const track = film.tracks[lo];
+export function position(film: Pick<Film, "tracks" | "beats" | "km">, time: number) {
+  const { tracks, beats } = film;
+  let beat = 0;
+  while (beat < beats.length - 1 && tracks[beats[beat + 1]].start <= time) beat++;
+  const index = beats[beat], track = tracks[index];
   const { points } = track;
   const elapsed = clamp((time - track.start) / (track.end - track.start));
-  // Ease out of the airport and slow down on approach. The odometer and
-  // date sample this same clock, so neither gets ahead of the aircraft.
-  const progress = track.flight ? elapsed - 0.11 * Math.sin(2 * Math.PI * elapsed) : elapsed;
-  const km = points.at(-1)!.km * progress;
+  // Ease out of each stop and slow down on approach. The odometer and date
+  // sample this same clock, so neither gets ahead of the traveller.
+  const progress = elapsed - 0.14 * Math.sin(2 * Math.PI * elapsed);
+  const along = points.at(-1)!.km * progress;
   let i = 1, j = points.length - 1;
   while (i < j) {
     const mid = (i + j) >> 1;
-    if (points[mid].km < km) i = mid + 1;
+    if (points[mid].km < along) i = mid + 1;
     else j = mid;
   }
   const a = points[i - 1], b = points[i];
-  const t = clamp((km - a.km) / (b.km - a.km || 1));
-  return {
-    index: lo, point: i, progress, v: add(a.v, add(b.v, a.v, -1), t),
-    heading: normalize(add(b.v, a.v, -1)), km: track.offset + km, date: mix(a.time, b.time, t),
-  };
+  const t = clamp((along - a.km) / (b.km - a.km || 1));
+  let v = add(a.v, add(b.v, a.v, -1), t), km = track.offset + along, date = mix(a.time, b.time, t), leap = 0;
+  // Between featured legs, count the quieter trips and glide to the next start.
+  if (time < track.start) {
+    km *= ease(time / track.start);
+  } else if (time > track.end) {
+    const next = tracks[beats[beat + 1]];
+    const wait = ease((time - track.end) / ((next?.start ?? track.end + 0.5) - track.end));
+    km = mix(km, next?.offset ?? film.km, wait);
+    date = mix(date, next?.points[0].time ?? tracks.at(-1)!.points.at(-1)!.time, wait);
+    if (next) {
+      const gap = Math.hypot(...add(next.points[0].v, v, -1));
+      v = normalize(add(v, add(next.points[0].v, v, -1), wait));
+      leap = gap * Math.sin(Math.PI * wait);
+    }
+  }
+  return { beat, index, point: i, progress, v, heading: normalize(add(b.v, a.v, -1)), km, date, leap };
 }
 
 // Hug the ground on road trips; on flights drop beside the jet, so its curtain
 // of light fills the frame, and rise with the length of the journey.
 function shot(film: Film, time: number) {
   const head = position(film, time);
-  const { span, flight, bearing } = film.tracks[head.index];
-  // Turn part of the way towards the route. East and west swing the most;
-  // north and south stay put, so the camera never whips through a half turn.
-  const heading = Math.sin(bearing) * (flight ? 36 : 40);
-  if (!flight) return { v: head.v, zoom: Math.log(Math.min(0.5, Math.max(0.23, span * 1.35))), pitch: 50, heading };
-  const high = Math.min(1.05, Math.max(0.36, span * 1.1));
+  const { span, flight, bearing, start, end } = film.tracks[head.index];
+  // Turn a little towards the route. East and west swing the most; north and
+  // south stay put, so the camera never whips through a half turn.
+  const heading = Math.sin(bearing) * 24;
+  // Skipped journeys can leave a gap. Rise over it rather than race across.
+  const leap = Math.log(1 + head.leap * 2.2);
+  if (!flight) return { v: head.v, zoom: Math.log(Math.min(0.55, Math.max(0.25, span * 1.35))) + leap, pitch: 50, heading };
+  const high = Math.min(1.1, Math.max(0.38, span * 1.15));
+  // Only descend all the way when there is time to; short beats stay level.
+  const low = mix(high * 0.72, Math.min(0.27, high), ease((end - start - 1.4) / 2.2));
   const climb = Math.sin(Math.PI * head.progress) ** 0.8;
-  return { v: head.v, zoom: mix(Math.log(0.25), Math.log(high), climb), pitch: 50 + 5 * climb, heading };
+  return { v: head.v, zoom: mix(Math.log(low), Math.log(high), climb) + leap, pitch: 50 + 4 * climb, heading };
+}
+
+// Plot the whole camera move once at fine steps, then smooth it. Smoothing a
+// few coarse samples per frame instead makes every jump between legs a twitch.
+const STEP = 1 / 240;
+const moves = new WeakMap<Film, View[]>();
+
+function plotCamera(film: Film) {
+  const count = Math.round(TRAVEL / STEP);
+  const shots = Array.from({ length: count + 1 }, (_, i) => shot(film, i * STEP));
+  function smooth(values: number[], seconds: number) {
+    const reach = Math.round(seconds / STEP);
+    const bell = Array.from({ length: reach + 1 }, (_, i) => Math.cos(i / (reach + 1) * Math.PI / 2) ** 2);
+    const total = bell.reduce((sum, weight) => sum + 2 * weight, -bell[0]);
+    return values.map((value, i) => {
+      let sum = value * bell[0];
+      for (let k = 1; k <= reach; k++) sum += (values[Math.max(0, i - k)] + values[Math.min(count, i + k)]) * bell[k];
+      return sum / total;
+    });
+  }
+  // Follow the traveller closely, but let height settle over about a second
+  // and direction over two, so one leg flows into the next.
+  const [x, y, z] = [0, 1, 2].map(axis => smooth(shots.map(s => s.v[axis]), 0.42));
+  const zoom = smooth(shots.map(s => s.zoom), 1.15);
+  const pitch = smooth(shots.map(s => s.pitch), 1.15);
+  const heading = smooth(shots.map(s => s.heading), 2.1);
+  return shots.map((_, i): View => ({
+    target: normalize([x[i], y[i], z[i]]), dist: Math.exp(zoom[i]), pitch: degrees(pitch[i]),
+    heading: degrees(heading[i] + 5 * Math.sin(i * STEP * 0.3)),
+  }));
 }
 
 export function viewAt(film: Film, time: number): View {
-  // A wide, weighted window turns abrupt turns and short trips into one glide.
-  const target: Vec = [0, 0, 0];
-  let zoom = 0, pitch = 0, total = 0, heading = 0, turns = 0;
-  for (let i = -20; i <= 20; i++) {
-    const s = shot(film, clamp((time + i * 0.07) / TRAVEL) * TRAVEL);
-    const slow = Math.cos(i / 21 * Math.PI / 2) ** 2;
-    heading += s.heading * slow;
-    turns += slow;
-    if (Math.abs(i) > 12) continue;
-    const weight = Math.cos(i / 13 * Math.PI / 2) ** 2;
-    for (let k = 0; k < 3; k++) target[k] += s.v[k] * weight;
-    zoom += s.zoom * weight;
-    pitch += s.pitch * weight;
-    total += weight;
-  }
-  return {
-    target: normalize(target), dist: Math.exp(zoom / total), pitch: degrees(pitch / total),
-    heading: degrees(heading / turns + 9 * Math.sin(time * 0.45)),
-  };
+  let path = moves.get(film);
+  if (!path) moves.set(film, path = plotCamera(film));
+  const at = clamp(time / TRAVEL) * (path.length - 1), i = Math.min(path.length - 2, Math.floor(at));
+  return blendViews(path[i], path[i + 1], at - i);
 }
 
 function spin(v: Vec, angle: number, lat = 1): Vec {
@@ -285,26 +333,32 @@ export function createIntro(textures: GlobeTextures, year: string, longitude = 7
   }, { dispose: globe.dispose });
 }
 
-// A flight can cover dozens of km per frame. Roll continuously between
-// distance samples over 7–8 frames, with no dwell between consecutive rolls.
-export function counterFrame(film: Film, time: number) {
-  const ticksPerSecond = 4;
-  const tick = Math.min(TRAVEL, Math.max(0, time)) * ticksPerSecond;
-  const start = Math.floor(tick);
-  return {
-    from: number.format(position(film, start / ticksPerSecond).km),
-    to: number.format(position(film, (start + 1) / ticksPerSecond).km),
-    progress: tick - start,
-  };
+// Odometer wheels, units first. Each turns as the one below it completes a
+// lap. On long flights the low wheels would flash a random digit every frame;
+// "rush" is how far to hand those over to a steady, readable roll instead.
+export function odometer(km: number, perFrame: number) {
+  const count = Math.max(1, Math.floor(Math.max(1, km)).toString().length);
+  return Array.from({ length: count }, (_, place) => {
+    const turn = km / 10 ** place, speed = perFrame / 10 ** place;
+    const lap = turn % 1;
+    // Give a carry at least a few frames, even when the wheel below is fast.
+    const carry = Math.min(0.5, Math.max(1 / 10 ** place, speed * 5));
+    return {
+      digit: Math.floor(turn) % 10,
+      roll: place ? clamp((lap - 1 + carry) / carry) : perFrame ? lap : 0,
+      rush: ease((speed - 0.2) / 0.25),
+    };
+  });
 }
 
 // Digits slide through a window with a hard edge, like a real odometer.
 function counter(ctx: Context, film: Film, time: number) {
-  const { from, to, progress } = counterFrame(film, time);
-  const previous = from.padStart(to.length);
-  const width = (char: string) => char === "," ? 44 : 101;
-  const total = (value: string) => [...value].reduce((sum, char) => sum + width(char), 0);
-  const span = mix(total(from), total(to), ease(progress));
+  const { km } = position(film, time);
+  const wheels = odometer(km, km - position(film, time - 1 / FPS).km);
+  const wide = 101, comma = 44;
+  // Make room for a new leading digit just before it arrives.
+  const digits = wheels.length + ease((km / 10 ** wheels.length - 0.93) / 0.07);
+  const span = digits * wide + clamp(digits - 3) * comma + clamp(digits - 6) * comma;
   ctx.save();
   ctx.translate(540, 414);
   const scale = Math.min(1, 930 / (span + 130));
@@ -314,19 +368,26 @@ function counter(ctx: Context, film: Film, time: number) {
   ctx.beginPath();
   ctx.rect(-560, -164, 1120, 178);
   ctx.clip();
-  for (let i = to.length - 1; i >= 0; i--) {
-    const x = right - width(to[i]) / 2;
-    if (previous[i] === to[i]) {
-      text(ctx, to[i], x, 0, 204, 800);
-    } else {
-      // The units wheel never stops. Higher places hold still so the figure
-      // stays readable, then flip together just before the next sample.
-      const roll = i === to.length - 1 ? progress : ease((progress - 0.6) / 0.4);
-      if (previous[i] !== " ") text(ctx, previous[i], x, -190 * roll, 204, 800);
-      text(ctx, to[i], x, 190 * (1 - roll), 204, 800);
+  const alpha = ctx.globalAlpha;
+  const wheel = (digit: number, slide: number, x: number, opacity: number) => {
+    ctx.globalAlpha = alpha * opacity;
+    text(ctx, String(digit % 10), x, -190 * slide, 204, 800);
+    if (slide) text(ctx, String((digit + 1) % 10), x, 190 * (1 - slide), 204, 800);
+  };
+  wheels.forEach(({ digit, roll, rush }, place) => {
+    ctx.globalAlpha = alpha;
+    if (place && place % 3 === 0) {
+      text(ctx, ",", right - comma / 2, 0, 204, 800);
+      right -= comma;
     }
-    right -= width(to[i]);
-  }
+    const x = right - wide / 2;
+    right -= wide;
+    if (rush < 1) wheel(digit, roll * 0.4 + ease(roll) * 0.6, x, 1 - rush);
+    if (rush) {
+      const spin = 100 + place * 3.7 + time * (6.5 - Math.min(place, 3) * 1.2);
+      wheel(Math.floor(spin), spin % 1, x, rush);
+    }
+  });
   ctx.restore();
 }
 
@@ -369,10 +430,10 @@ function routeCaption(ctx: Context, label: string, y: number) {
 }
 
 // The rail runs from the first month travelled to December, and fills with
-// the colour of whichever trip came last.
+// the colour of whichever journey came last.
 function calendar(ctx: Context, film: Film, playhead: number) {
   const left = 111, right = 969, y = 1571;
-  const first = Math.min(9, Math.floor(calendarPosition(film.trips[0].start)));
+  const first = Math.min(9, Math.floor(calendarPosition(film.began)));
   const step = (right - left) / (12 - first);
   const at = (timestamp: number) => left + Math.max(0, calendarPosition(timestamp) - first) * step;
   const now = at(playhead);
@@ -383,11 +444,11 @@ function calendar(ctx: Context, film: Film, playhead: number) {
   ctx.beginPath();
   ctx.roundRect(left, y - 4, right - left, 8, 4);
   ctx.fill();
-  film.trips.forEach((trip, i) => {
-    const x = at(trip.start);
-    const end = Math.min(now, i + 1 < film.trips.length ? at(film.trips[i + 1].start) : now);
+  film.chapters.forEach((chapter, i) => {
+    const x = at(i ? chapter.date : film.began);
+    const end = Math.min(now, i + 1 < film.chapters.length ? at(film.chapters[i + 1].date) : now);
     if (end <= x) return;
-    ctx.fillStyle = trip.color;
+    ctx.fillStyle = chapter.color;
     ctx.fillRect(x, y - 4, end - x + 0.5, 8);
   });
   ctx.fillStyle = "#fff";
@@ -603,6 +664,7 @@ export function routeTiles(film: Film, limit: number) {
     const every = Math.max(1, Math.floor(track.points.length / 12));
     track.points.forEach((p, i) => {
       const end = i === 0 || i === track.points.length - 1;
+      const share = track.featured ? 20 : 1;
       if (!end && (track.flight || i % every)) return;
       const lon = Math.atan2(p.v[1], p.v[0]) * 180 / Math.PI;
       const lat = Math.asin(clamp(p.v[2] / Math.hypot(...p.v) * 0.5 + 0.5) * 2 - 1) * 180 / Math.PI;
@@ -611,7 +673,7 @@ export function routeTiles(film: Film, limit: number) {
         const col = Math.floor(((lon + dx * stretch + 540) % 360) / 360 * TILE_COLS);
         const row = Math.min(TILE_ROWS - 1, Math.max(0, Math.floor((90 - lat - dy) / 180 * TILE_ROWS)));
         const index = row * TILE_COLS + col;
-        score.set(index, (score.get(index) ?? 0) + weight);
+        score.set(index, (score.get(index) ?? 0) + weight * share);
       }
     });
   }
@@ -642,7 +704,9 @@ export function createRenderer(film: Film, atlas: Atlas) {
   const badge = homeBadge(film.home?.country);
   const flag = createFlag(atlas.flags, badge.flag);
   // Many overlapping trips add up to white; dim older ones on busy years.
-  const density = Math.min(1, Math.sqrt(16 / film.tracks.length));
+  const density = Math.min(1, Math.sqrt(16 / film.beats.length));
+  const quiet = film.tracks.map((_, i) => i).filter(i => !film.tracks[i].featured);
+  const faint = Math.min(0.5, Math.max(0.16, 4 / Math.sqrt(quiet.length + 1)));
 
   // Choose the closing labels once, from the final framing, so they don't
   // swap places while the camera is still moving.
@@ -659,7 +723,7 @@ export function createRenderer(film: Film, atlas: Atlas) {
 
   // Average a few moments of a fast move, like a camera shutter would.
   function terrain(ctx: Context, camera: Camera, seconds: number) {
-    const shutter = 0.6 / FPS;
+    const shutter = 0.4 / FPS;
     const from = createCamera(filmView(film, seconds - shutter));
     const probe = normalize(add(camera.eye, camera.forward, 1.05 * camera.altitude + 0.1));
     const shift = Math.max(...[probe, normalize(add(probe, camera.right, camera.altitude * 0.25)), normalize(add(probe, camera.right, -camera.altitude * 0.25))].map(v => {
@@ -684,7 +748,7 @@ export function createRenderer(film: Film, atlas: Atlas) {
 
     const head = position(film, time);
     const track = film.tracks[head.index];
-    const trip = film.trips[track.trip];
+    const chapter = film.chapters.findLast(c => c.first <= head.beat)!;
     const hud = ease((time + 0.3) / 0.45);
     const arrived = ease((time + 0.7) / 0.4);
     const finish = ease((time - TRAVEL - 0.1) / 0.6);
@@ -703,14 +767,30 @@ export function createRenderer(film: Film, atlas: Atlas) {
     const width = mix(1, 0.72, ease((camera.altitude - 0.6) / 1.6));
     if (arrived) {
       ctx.globalAlpha = arrived;
-      const tip = track.flight ? head.v : rest(head.v);
-      const line = [...routes[head.index].slice(0, head.point), tip];
-      for (let i = 0; i < head.index; i++) {
+      const landed = time >= track.end;
+      const tip = landed ? routes[head.index].at(-1)! : track.flight ? head.v : rest(head.v);
+      const line = [...routes[head.index].slice(0, landed ? undefined : head.point), tip];
+      // Everyday and skipped trips draw in as plain, thin lines.
+      ctx.save();
+      ctx.lineWidth = 2.4 * width;
+      ctx.lineJoin = "round";
+      for (const i of quiet) {
+        const show = ease((time - film.tracks[i].start) / 0.5);
+        if (!show) continue;
+        ctx.globalAlpha = arrived * show * faint;
+        ctx.strokeStyle = film.tracks[i].color;
+        ctx.beginPath();
+        for (const run of runs(routes[i], camera)) run.forEach((q, k) => k ? ctx.lineTo(q.x, q.y) : ctx.moveTo(q.x, q.y));
+        ctx.stroke();
+      }
+      ctx.restore();
+      const past = film.beats.slice(0, head.beat);
+      for (const i of past) {
         const old = film.tracks[i];
         // The curtain of a finished flight lingers, then thins to its path.
         if (old.flight) curtain(ctx, routes[i], camera, old.color, 1 - ease((time - old.end) / 1.6));
       }
-      for (let i = 0; i < head.index; i++) {
+      for (const i of past) {
         const recent = 1 - ease((time - film.tracks[i].end) / 2);
         neon(ctx, runs(routes[i], camera), film.tracks[i].color, Math.max(mix(0.45, 0.85, finish) * density, recent), width);
       }
@@ -719,12 +799,9 @@ export function createRenderer(film: Film, atlas: Atlas) {
       const live = runs(line, camera);
       if (time >= 0) neon(ctx, live, track.color, 1, width);
 
-      film.tracks.forEach((leg, i) => {
-        if (i > head.index) return;
-        const starts = i === 0 || film.tracks[i - 1].trip !== leg.trip;
-        if (starts) ripples(ctx, routes[i][0], camera, leg.color, time - leg.start + (i ? 0.05 : 0.3));
-        ripples(ctx, routes[i].at(-1)!, camera, leg.color, time - leg.end);
-      });
+      // One set of rings per arrival, plus one to mark where the year begins.
+      ripples(ctx, routes[film.beats[0]][0], camera, film.chapters[0].color, time + 0.3);
+      for (const i of [...past, head.index]) ripples(ctx, routes[i].at(-1)!, camera, film.tracks[i].color, time - film.tracks[i].end);
 
       const p = camera.project(tip);
       const moving = time > track.start && time < track.end;
@@ -733,7 +810,9 @@ export function createRenderer(film: Film, atlas: Atlas) {
       if (p.visible && finish < 1) {
         const tail = live.at(-1);
         if (tail && time >= 0) comet(ctx, tail, (1 - finish) * (moving ? 1 : ease(1 - (time - track.end) / 0.4)));
-        ember(ctx, p, track.color, (1 - finish) * (1 - 0.6 * airborne));
+        // Rest at the last arrival, then hand over to the next departure.
+        const away = time > track.end && head.beat < film.beats.length - 1 ? 1 - ease((time - track.end) / 0.5) * ease(head.leap / 0.02) : 1;
+        ember(ctx, p, track.color, (1 - finish) * (1 - 0.6 * airborne) * away);
         if (airborne) {
           const later = position(film, Math.min(track.end - 1e-3, time + 0.25)).heading;
           const turn = dot(add(later, head.heading, -1), camera.right);
@@ -753,7 +832,8 @@ export function createRenderer(film: Film, atlas: Atlas) {
       const names = ease((time - TRAVEL - 1.25) / 0.45);
       for (const stop of names ? closing : []) {
         const q = camera.project(rest(stop.at));
-        if (q.visible) placeLabel(ctx, q, stop, flag, time + 2, names);
+        const clear = ease((q.y - 610) / 70);
+        if (q.visible && clear) placeLabel(ctx, q, stop, flag, time + 2, names * clear);
       }
     }
 
@@ -765,14 +845,15 @@ export function createRenderer(film: Film, atlas: Atlas) {
       ctx.globalAlpha = hud * (1 - recap);
       if (recap < 1) text(ctx, date.format(head.date), 540, 503, 62);
       ctx.globalAlpha = recap;
-      if (recap) text(ctx, `${day.format(film.trips[0].start)} to ${date.format(film.trips.at(-1)!.end)}`, 540, 503, 62);
-      // Each trip's caption fades in with its colour as the journey begins.
-      const swap = Math.min(0.22, (trip.until - trip.from) / 5);
-      const caption = track.trip ? ease((time - trip.from) / swap) : 1;
+      if (recap) text(ctx, `${day.format(film.began)} to ${date.format(film.ended)}`, 540, 503, 62);
+      // Each journey's caption fades in with its colour, and out before the next.
+      const after = film.chapters[film.chapters.indexOf(chapter) + 1];
+      const caption = (chapter.first ? ease((time - chapter.from) / 0.2) : 1) * (after ? 1 - ease((time - after.from + 0.18) / 0.18) : 1);
+      const covered = film.beats.slice(chapter.first, head.beat).reduce((sum, i) => sum + film.tracks[i].km, 0) + track.km * head.progress;
       ctx.globalAlpha = hud * caption * (1 - ease((time - TRAVEL - 0.1) / 0.35));
       if (ctx.globalAlpha) {
-        routeCaption(ctx, film.captions[track.trip].label, 1432);
-        text(ctx, `+${number.format(head.km - trip.offset)} km`, 540, 1522, 86, 800, trip.color);
+        routeCaption(ctx, chapter.label, 1432);
+        text(ctx, `+${number.format(covered)} km`, 540, 1522, 86, 800, chapter.color);
       }
       ctx.globalAlpha = hud;
       let playhead = 0;
