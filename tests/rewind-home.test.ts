@@ -2,7 +2,8 @@ import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import test from "node:test";
 import { labelCountries } from "../src/lib/rewind/countries";
-import { planFilm, travelStats } from "../src/lib/rewind/film";
+import { closingLabels, planFilm, travelStats } from "../src/lib/rewind/film";
+import { createCamera } from "../src/lib/rewind/camera";
 import { homeBadge, type Place } from "../src/lib/rewind/home";
 import { readTimeline } from "../src/lib/rewind/timeline";
 import { loadCountries } from "../src/lib/world";
@@ -122,6 +123,66 @@ test("the recap counts unique cities, clubbing everyday drives and ignoring brie
   const trips = await readTimeline(new Blob([JSON.stringify(segments)]));
   const film = planFilm(trips, [...cities, mysuru]);
   assert.ok(film.count > 40);
-  assert.deepEqual(travelStats(film).slice(0, 2), [{ value: 1, label: "city" }, { value: 4, label: "flights" }]);
+  // Bengaluru counts once, with Dubai. The half hour in Mysuru does not, and the office drives stay in Bengaluru.
+  assert.deepEqual(travelStats(film).slice(0, 2), [{ value: 2, label: "cities" }, { value: 4, label: "flights" }]);
   assert.equal(film.km, trips.reduce((sum, trip) => sum + trip.km, 0), "everyday drives still count towards the distance");
+});
+
+test("a year with no trip outside the home country never says 0 countries", async t => {
+  t.mock.method(globalThis, "fetch", async (path: string) =>
+    new Response(readFileSync(`public${path.split("?")[0]}`, "utf8")));
+  const delhi: Place = ["Delhi", 77.209, 28.6139];
+  const goa: Place = ["Panaji", 73.8278, 15.4909];
+  const jaipur: Place = ["Jaipur", 75.7873, 26.9124];
+  const hour = 3_600_000, start = Date.UTC(2026, 0, 10);
+  const hop = (from: Place, to: Place, at: number, hours: number, type = "FLYING") => ({
+    startTime: start + at * hour, endTime: start + (at + hours) * hour,
+    activity: { start: `geo:${from[2]},${from[1]}`, end: `geo:${to[2]},${to[1]}`, topCandidate: { type } },
+  });
+  const segments = [
+    hop(blr, delhi, 0, 3), hop(delhi, blr, 80, 3),
+    hop(blr, bom, 400, 12, "IN_TRAIN"), hop(bom, goa, 430, 8, "IN_PASSENGER_VEHICLE"), hop(goa, blr, 500, 2),
+    // Jaipur is reached and left only by train. It still counts as a city.
+    hop(blr, jaipur, 900, 8, "IN_TRAIN"), hop(jaipur, blr, 980, 10, "IN_TRAIN"),
+  ];
+  const trips = await readTimeline(new Blob([JSON.stringify(segments)]));
+  labelCountries(trips, await loadCountries());
+  const film = planFilm(trips, [...cities, delhi, goa, jaipur]);
+  assert.equal(film.home?.name, "Bengaluru");
+  assert.equal(film.home?.country, "IN");
+  assert.equal(film.countriesAbroad, 0);
+  assert.equal(film.cityCount, 5);
+  assert.equal(film.flightCount, 3);
+  assert.deepEqual([...new Set(film.labels.map(stop => stop.label))].sort(), ["Bengaluru", "Delhi", "Jaipur", "Mumbai", "Panaji"]);
+  assert.ok(film.chapters.some(chapter => chapter.label.includes("Jaipur")));
+  const placed = closingLabels(film.labels, v => createCamera(film.overview).project(v));
+  assert.deepEqual(placed.map(({ stop }) => stop.label).sort(), ["Bengaluru", "Delhi", "Jaipur", "Mumbai", "Panaji"]);
+  const project = (stop: (typeof placed)[number]) => {
+    const p = createCamera(film.overview).project(stop.stop.at);
+    return { x: p.x + stop.x, y: p.y + stop.y, label: stop.stop.label };
+  };
+  const spots = placed.map(project);
+  for (let i = 0; i < spots.length; i++) {
+    for (let j = i + 1; j < spots.length; j++) {
+      const a = spots[i], b = spots[j];
+      const wide = a.label.length * 9.5 + 38 + b.label.length * 9.5 + 38;
+      assert.ok(Math.abs(a.x - b.x) >= wide || Math.abs(a.y - b.y) >= 78, `${a.label} covers ${b.label}`);
+    }
+  }
+  const stats = travelStats(film);
+  assert.ok(stats.length > 0);
+  assert.ok(stats.every(stat => Number.isFinite(stat.value) && stat.value > 0 && !stat.label.includes("country")));
+  assert.ok(film.chapters.every(chapter => chapter.label.includes("→")));
+  assert.ok([film.overview.dist, film.overview.pitch, film.km].every(Number.isFinite));
+});
+
+test("a single domestic flight does not invent a country count", async () => {
+  const delhi: Place = ["Delhi", 77.209, 28.6139];
+  const film = planFilm(await itinerary([blr, delhi]), [...cities, delhi]);
+  assert.equal(film.home, null);
+  assert.equal(film.countriesAbroad, null);
+  assert.equal(film.chapters[0].label, "Bengaluru → Delhi");
+  assert.deepEqual(travelStats(film).map(stat => stat.label), ["city", "flight"]);
+  assert.ok(travelStats(film).every(stat => Number.isFinite(stat.value) && stat.value > 0));
+  assert.ok(Number.isFinite(film.overview.dist) && Number.isFinite(film.km));
 });

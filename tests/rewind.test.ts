@@ -334,6 +334,33 @@ test("the camera never jumps, keeps the traveller in frame and climbs for flight
   assert.ok(middle(2) > middle(0) * 1.8);
 });
 
+test("a north-south domestic flight is filmed from the side and the closing frame is not a hairline", async () => {
+  const flight = (a: string, b: string) => ({
+    startTime: at(0), endTime: at(180),
+    activity: { start: `geo:${a}`, end: `geo:${b}`, topCandidate: { type: "FLYING" } },
+  });
+  const shotOf = async (a: string, b: string) => {
+    const film = planFilm(await parse([flight(a, b)]));
+    const track = film.tracks[0];
+    const camera = createCamera(viewAt(film, (track.start + track.end) / 2));
+    const projected = track.points.map(p => camera.project(p.v)).filter(p => p.visible);
+    const xs = projected.map(p => p.x), ys = projected.map(p => p.y);
+    return { film, width: Math.max(...xs) - Math.min(...xs), height: Math.max(...ys) - Math.min(...ys) };
+  };
+  const delhi = await shotOf("12.97,77.59", "28.61,77.21");
+  assert.ok(delhi.width > 400, `Bengaluru–Delhi travel shot is ${Math.round(delhi.width)}px wide`);
+  const closing = createCamera(delhi.film.overview);
+  const end = delhi.film.tracks[0].points.map(p => closing.project(p.v));
+  const endWidth = Math.max(...end.map(p => p.x)) - Math.min(...end.map(p => p.x));
+  assert.ok(end.every(p => p.visible && p.x > 90 && p.x < 990 && p.y > 690 && p.y < 1330), "closing frame keeps the route in the caption band");
+  assert.ok(endWidth > 150, `closing frame is ${Math.round(endWidth)}px wide`);
+
+  // A long east-west flight still uses the small swing, not a spin toward the meridian.
+  const east = await shotOf("12.97,77.59", "1.35,103.82");
+  const view = viewAt(east.film, (east.film.tracks[0].start + east.film.tracks[0].end) / 2);
+  assert.ok(view.heading > 0.25 && view.heading < 0.55, `east-west heading ${view.heading}`);
+});
+
 test("detailed terrain covers every stop within the GPU limit", async () => {
   const film = planFilm(await parse([{
     startTime: at(0), endTime: at(300),

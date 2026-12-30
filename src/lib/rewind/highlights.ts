@@ -67,8 +67,10 @@ export function highlights(trips: Trip[], places: Place[]) {
     }));
     return { from, to };
   }));
-  // Unique cities away from home. Driving around one city is a single visit,
-  // and a place passed through in under two hours doesn't count as visited.
+  // Every city with a stay of at least two hours counts once. The way you
+  // arrived — flight, train, road — does not matter, and driving around one
+  // city is a single visit. The home city counts once too: later returns are
+  // the same visit, not another city.
   const legs = trips.flatMap(trip => trip.legs);
   const visited = new Set<string>();
   for (let i = 0; i < legs.length;) {
@@ -76,7 +78,7 @@ export function highlights(trips: Trip[], places: Place[]) {
     let next = i + 1;
     while (next < legs.length && stops[next].to.name === name) next++;
     const left = next < legs.length ? legs[next].points[0].time : Infinity;
-    if (name && name !== summary.home?.name && left - legs[i].points.at(-1)!.time >= 2 * 3_600_000) visited.add(name);
+    if (name && left - legs[i].points.at(-1)!.time >= 2 * 3_600_000) visited.add(name);
     i = next;
   }
   // Timeline sometimes files a short taxi or hop as a flight.

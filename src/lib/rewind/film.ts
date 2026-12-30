@@ -159,13 +159,37 @@ function planOverview(tracks: Track[]): View {
     const far = points.reduce((a, b) => gap(b) > gap(a) ? b : a);
     target = normalize(add(target, add(far, target, -1), 0.5 / (i + 2)));
   }
+  // Points have to sit between the headline and the statistics.
+  const framed = (candidate: View) => {
+    const camera = createCamera(candidate);
+    let minX = Infinity, maxX = -Infinity, minY = Infinity, maxY = -Infinity;
+    for (const v of points) {
+      const p = camera.project(v);
+      if (!p.visible || p.x <= 90 || p.x >= 990 || p.y <= 690 || p.y >= 1330) return null;
+      minX = Math.min(minX, p.x);
+      maxX = Math.max(maxX, p.x);
+      minY = Math.min(minY, p.y);
+      maxY = Math.max(maxY, p.y);
+    }
+    return { width: maxX - minX, height: maxY - minY };
+  };
   let view: View = { target, dist: 0.34, pitch: degrees(42) };
   for (; view.dist < 3.6; view = { target, dist: view.dist * 1.05, pitch: degrees(Math.max(8, 42 - (view.dist - 0.34) * 14)) }) {
-    const camera = createCamera(view);
-    if (points.every(v => {
-      const p = camera.project(v);
-      return p.visible && p.x > 90 && p.x < 990 && p.y > 690 && p.y < 1330;
-    })) break;
+    if (framed(view)) break;
+  }
+  // North stays up, so a route that runs along a meridian projects as a
+  // hairline. Yaw just enough to give it width, and stop before it leaves the band.
+  const box = framed(view);
+  if (box && box.width < 140 && box.height > box.width * 3) {
+    let best = box.width;
+    for (let step = 1; step <= 9; step++) {
+      const tilted = { ...view, heading: degrees(step * 4) };
+      const next = framed(tilted);
+      if (!next || next.width <= best) break;
+      view = tilted;
+      best = next.width;
+      if (best > 180) break;
+    }
   }
   return view;
 }
@@ -212,9 +236,13 @@ export function position(film: Pick<Film, "tracks" | "beats" | "km">, time: numb
 function shot(film: Film, time: number) {
   const head = position(film, time);
   const { span, flight, bearing, start, end } = film.tracks[head.index];
-  // Turn a little towards the route. East and west swing the most; north and
-  // south stay put, so the camera never whips through a half turn.
-  const heading = Math.sin(bearing) * 24;
+  // Look across the route, never along it, but never through more than 24°.
+  // East and west already sit across the view. A north–south leg used to keep
+  // a heading of 0, so a domestic flight up the meridian was edge-on and its
+  // curtain collapsed to a line.
+  const east = Math.sin(bearing);
+  const meridional = Math.max(0, 1 - Math.abs(east) / 0.35);
+  const heading = east * 24 * (1 - meridional) + 24 * meridional;
   // Skipped journeys can leave a gap. Rise over it rather than race across.
   const leap = Math.log(1 + head.leap * 2.2);
   if (!flight) return { v: head.v, zoom: Math.log(Math.min(0.55, Math.max(0.25, span * 1.35))) + leap, pitch: 50, heading };
@@ -631,6 +659,40 @@ function ripples(ctx: Context, at: Vec, camera: Camera, color: string, age: numb
   ctx.restore();
 }
 
+// Names for the closing frame. A city that sits on top of another one is
+// shifted until its label is clear, so a stop beside a busier neighbour is
+// still named. Home comes first and each city is kept once.
+export function closingLabels(
+  labels: Stop[],
+  project: (v: Vec) => { x: number; y: number; visible: boolean },
+) {
+  const chosen: Stop[] = [];
+  for (const stop of [...labels].sort((a, b) => Number(b.home) - Number(a.home))) {
+    if (chosen.length === 9 || chosen.some(other => other.label === stop.label)) continue;
+    chosen.push(stop);
+  }
+  const placed: { stop: Stop; x: number; y: number }[] = [];
+  const half = (stop: Stop) => stop.label.length * 9.5 + 38;
+  const clashes = (x: number, y: number, stop: Stop) => placed.some(other =>
+    Math.abs(x - other.x) < half(stop) + half(other.stop) && Math.abs(y - other.y) < 78);
+  const shifts: [number, number][] = [[0, 0], [0, 110], [0, -110], [210, 36], [-210, 36], [0, 210], [0, -210]];
+  for (const stop of chosen) {
+    const p = project(stop.at);
+    if (!p.visible) continue;
+    let at: { x: number; y: number } | undefined;
+    for (const [dx, dy] of shifts) {
+      const x = p.x + dx, y = p.y + dy;
+      if ((dx || dy) && (y - 74 < 660 || y - 74 > 1340 || x < 90 || x > 990)) continue;
+      if (!clashes(x, y, stop)) { at = { x, y }; break; }
+    }
+    placed.push({ stop, ...(at ?? { x: p.x, y: p.y }) });
+  }
+  return placed.map(({ stop, x, y }) => {
+    const p = project(stop.at);
+    return { stop, x: x - p.x, y: y - p.y };
+  });
+}
+
 // The same figures on the page and at the end of the film. Everyday trips
 // count only towards the distance, unless there is nothing else to show.
 export function travelStats(film: Film) {
@@ -642,24 +704,30 @@ export function travelStats(film: Film) {
   return stats.map(([value, one, many]) => ({ value, label: value === 1 ? one : many }));
 }
 
-function placeLabel(ctx: Context, p: Dot, stop: Stop, flag: ReturnType<typeof createFlag>, time: number, alpha: number) {
+function placeLabel(
+  ctx: Context, p: Dot, stop: Stop, flag: ReturnType<typeof createFlag>, time: number, alpha: number,
+  shift = { x: 0, y: 0 },
+) {
   ctx.save();
   ctx.globalAlpha *= alpha;
+  titleStyle(ctx);
+  ctx.font = `700 42px ${FONT}`;
+  const room = flag ? 58 : 0;
+  const half = (ctx.measureText(stop.label).width + room) / 2;
+  const anchorX = p.x + shift.x;
+  const anchorY = p.y + shift.y;
+  const x = Math.min(WIDTH - half - 24, Math.max(half + 24, anchorX));
   ctx.strokeStyle = "#ffffffc0";
   ctx.lineWidth = 2.5;
   ctx.beginPath();
   ctx.moveTo(p.x, p.y - 8);
-  ctx.lineTo(p.x, p.y - 62);
+  // An unshifted label keeps its upright stem. A shifted one leads to the city.
+  ctx.lineTo(shift.x || shift.y ? x : p.x, anchorY - 62);
   ctx.stroke();
-  titleStyle(ctx);
   ctx.shadowBlur = 9;
   ctx.shadowOffsetY = 2;
-  ctx.font = `700 42px ${FONT}`;
-  const room = flag ? 58 : 0;
-  const half = (ctx.measureText(stop.label).width + room) / 2;
-  const x = Math.min(WIDTH - half - 24, Math.max(half + 24, p.x));
-  text(ctx, stop.label, x + room / 2, p.y - 74, 42);
-  if (room) ctx.drawImage(flag!.frame(time), x - half, p.y - 111, 48, 45);
+  text(ctx, stop.label, x + room / 2, anchorY - 74, 42);
+  if (room) ctx.drawImage(flag!.frame(time), x - half, anchorY - 111, 48, 45);
   ctx.restore();
 }
 
@@ -735,17 +803,8 @@ export function createRenderer(film: Film, atlas: Atlas) {
 
   // Choose the closing labels once, from the final framing, so they don't
   // swap places while the camera is still moving.
-  const closing: Stop[] = [];
   const wide = createCamera(film.overview);
-  const halfWidth = (stop: Stop) => stop.label.length * 9.5 + 38; // text plus flag
-  for (const stop of [...film.labels].sort((a, b) => Number(b.home) - Number(a.home))) {
-    const p = wide.project(rest(stop.at));
-    if (closing.length === 9 || closing.some(other => {
-      const q = wide.project(rest(other.at));
-      return other.label === stop.label || (Math.abs(p.x - q.x) < halfWidth(stop) + halfWidth(other) && Math.abs(p.y - q.y) < 62);
-    })) continue;
-    closing.push(stop);
-  }
+  const closing = closingLabels(film.labels, v => wide.project(rest(v)));
 
   // Average a few moments of a fast move, like a camera shutter would.
   function terrain(ctx: Context, camera: Camera, seconds: number) {
@@ -856,10 +915,10 @@ export function createRenderer(film: Film, atlas: Atlas) {
         if (clear) placeLabel(ctx, q, stop, flagOf(stop), time + 2, alpha * clear);
       }
       const names = ease((time - TRAVEL - 1.25) / 0.45);
-      for (const stop of names ? closing : []) {
+      for (const { stop, x, y } of names ? closing : []) {
         const q = camera.project(rest(stop.at));
-        const clear = ease((q.y - 610) / 70);
-        if (q.visible && clear) placeLabel(ctx, q, stop, flagOf(stop), time + 2, names * clear);
+        const clear = ease((q.y - 610) / 70) * ease((1400 - (q.y + y)) / 80);
+        if (q.visible && clear) placeLabel(ctx, q, stop, flagOf(stop), time + 2, names * clear, { x, y });
       }
     }
 
