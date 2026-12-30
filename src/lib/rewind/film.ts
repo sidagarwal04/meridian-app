@@ -159,13 +159,37 @@ function planOverview(tracks: Track[]): View {
     const far = points.reduce((a, b) => gap(b) > gap(a) ? b : a);
     target = normalize(add(target, add(far, target, -1), 0.5 / (i + 2)));
   }
+  // Points have to sit between the headline and the statistics.
+  const framed = (candidate: View) => {
+    const camera = createCamera(candidate);
+    let minX = Infinity, maxX = -Infinity, minY = Infinity, maxY = -Infinity;
+    for (const v of points) {
+      const p = camera.project(v);
+      if (!p.visible || p.x <= 90 || p.x >= 990 || p.y <= 690 || p.y >= 1330) return null;
+      minX = Math.min(minX, p.x);
+      maxX = Math.max(maxX, p.x);
+      minY = Math.min(minY, p.y);
+      maxY = Math.max(maxY, p.y);
+    }
+    return { width: maxX - minX, height: maxY - minY };
+  };
   let view: View = { target, dist: 0.34, pitch: degrees(42) };
   for (; view.dist < 3.6; view = { target, dist: view.dist * 1.05, pitch: degrees(Math.max(8, 42 - (view.dist - 0.34) * 14)) }) {
-    const camera = createCamera(view);
-    if (points.every(v => {
-      const p = camera.project(v);
-      return p.visible && p.x > 90 && p.x < 990 && p.y > 690 && p.y < 1330;
-    })) break;
+    if (framed(view)) break;
+  }
+  // North stays up, so a route that runs along a meridian projects as a
+  // hairline. Yaw just enough to give it width, and stop before it leaves the band.
+  const box = framed(view);
+  if (box && box.width < 140 && box.height > box.width * 3) {
+    let best = box.width;
+    for (let step = 1; step <= 9; step++) {
+      const tilted = { ...view, heading: degrees(step * 4) };
+      const next = framed(tilted);
+      if (!next || next.width <= best) break;
+      view = tilted;
+      best = next.width;
+      if (best > 180) break;
+    }
   }
   return view;
 }
@@ -212,9 +236,13 @@ export function position(film: Pick<Film, "tracks" | "beats" | "km">, time: numb
 function shot(film: Film, time: number) {
   const head = position(film, time);
   const { span, flight, bearing, start, end } = film.tracks[head.index];
-  // Turn a little towards the route. East and west swing the most; north and
-  // south stay put, so the camera never whips through a half turn.
-  const heading = Math.sin(bearing) * 24;
+  // Look across the route, never along it, but never through more than 24°.
+  // East and west already sit across the view. A north–south leg used to keep
+  // a heading of 0, so a domestic flight up the meridian was edge-on and its
+  // curtain collapsed to a line.
+  const east = Math.sin(bearing);
+  const meridional = Math.max(0, 1 - Math.abs(east) / 0.35);
+  const heading = east * 24 * (1 - meridional) + 24 * meridional;
   // Skipped journeys can leave a gap. Rise over it rather than race across.
   const leap = Math.log(1 + head.leap * 2.2);
   if (!flight) return { v: head.v, zoom: Math.log(Math.min(0.55, Math.max(0.25, span * 1.35))) + leap, pitch: 50, heading };
