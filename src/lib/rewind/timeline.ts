@@ -173,6 +173,71 @@ function deltaLongitude(lon: number, origin: number) {
   return (lon - origin + 540) % 360 - 180;
 }
 
+const hours = (a: Sample, b: Sample) => (b.time - a.time) / 3_600_000;
+
+// Timeline often misses a flight altogether, or loses it halfway, yet has
+// clear fixes in both cities. Join those stops, never two passing glitches:
+// each side must have recorded movement, with enough time to fly between them.
+function fillGaps(legs: Leg[], fixes: Sample[]) {
+  const result: Leg[] = [];
+  const near = (a: Sample, b: Sample) => haversineKm(a, b) < 60;
+  function stayed(at: Sample, direction: 1 | -1) {
+    let i = direction === 1 ? fixes.findIndex(p => p.time >= at.time) : fixes.findLastIndex(p => p.time <= at.time);
+    for (; i >= 0 && i < fixes.length && near(fixes[i], at); i += direction) {
+      if (Math.abs(fixes[i].time - at.time) > 180 * minute) return true;
+    }
+    return false;
+  }
+  for (const next of legs) {
+    const last = result.at(-1);
+    const from = last?.points.at(-1), to = next.points[0];
+    if (last && from && haversineKm(from, to) > 150 && to.time > from.time) {
+      // Narrow the gap to the final fix at one end and the first at the other.
+      let low = 0, high = fixes.length;
+      while (low < high) {
+        const middle = (low + high) >> 1;
+        if (fixes[middle].time <= from.time) low = middle + 1;
+        else high = middle;
+      }
+      let left: Sample = from, reached: Sample = to;
+      for (let i = low; i < fixes.length && fixes[i].time < to.time; i++) {
+        if (near(fixes[i], to)) {
+          reached = fixes[i];
+          break;
+        }
+        if (near(fixes[i], from)) left = fixes[i];
+      }
+      const km = haversineKm(from, to);
+      const flight = km > 400 || km / hours(left, reached) > 200;
+      // Signal lost in the air: the recorded end was never a stop.
+      const cutShort = flight && last.flight && left.time - from.time < 20 * minute && haversineKm(last.points[0], to) > 150;
+      const joinedLate = flight && next.flight && !cutShort && to.time - reached.time < 20 * minute && haversineKm(from, next.points.at(-1)!) > 150;
+      const start = cutShort ? last.points[0] : from, end = joinedLate ? next.points.at(-1)! : to;
+      const length = haversineKm(start, end);
+      const typical = (flight ? length / 800 + 0.5 : length / 60) * 3_600_000;
+      const arrive = joinedLate ? end.time : reached.time;
+      let depart = cutShort ? start.time : Math.max(left.time, arrive - typical);
+      let possible = length / ((arrive - depart) / 3_600_000) <= 1100;
+      // A stale fix can linger from before take-off. Allow for that only when
+      // hours of fixes on both sides show these were real stays.
+      if (!possible && stayed(left, -1) && stayed(reached, 1)) {
+        depart = arrive - typical;
+        possible = true;
+      }
+      if (possible) {
+        if (cutShort) result.pop();
+        result.push({
+          flight, km: length,
+          points: [{ lat: start.lat, lon: start.lon, time: depart, km: 0 }, { lat: end.lat, lon: end.lon, time: arrive, km: length }],
+        });
+        if (joinedLate) continue;
+      }
+    }
+    result.push(next);
+  }
+  return result;
+}
+
 function reconstruct(activities: Activity[], paths: Sample[], raw: Sample[]) {
   const legs: Leg[] = [];
   function add(run: Sample[], flight: boolean) {
@@ -194,6 +259,7 @@ function reconstruct(activities: Activity[], paths: Sample[], raw: Sample[]) {
       for (const movement of withoutStays(run)) add(movement, false);
     }
   }
+  const fixes = [...paths, ...activities.flatMap(activity => activity.points)].sort(byTime);
   let index = 0;
   let previous: Activity | undefined;
   for (const activity of activities) {
@@ -205,14 +271,25 @@ function reconstruct(activities: Activity[], paths: Sample[], raw: Sample[]) {
     while (index < paths.length && paths[index].time <= activity.end) {
       activity.points.push(paths[index++]);
     }
-    for (const run of clean(activity.points.sort(byTime), true)) add(run, activity.flight);
+    // Some flights are filed as a car or train ride. Nothing else is this fast.
+    const [first, last] = [activity.points[0], activity.points.find(p => p.time === activity.end)];
+    const km = first && last ? haversineKm(first, last) : 0;
+    const speed = km ? km / hours(first, last!) : 0;
+    const flight = activity.flight || (km > 400 && speed > 350);
+    const runs = clean(activity.points.sort(byTime), true);
+    // Stale fixes in the air can split a flight in two; trust its endpoints.
+    if (flight && runs.length > 1 && km > 100 && speed < 1300) add([first, last!], true);
+    else for (const run of runs) add(run, flight);
   }
   loose(paths.slice(index));
-  if (!legs.length) loose(raw.sort(byTime));
+  if (!legs.length) {
+    loose(raw.sort(byTime));
+    fixes.push(...raw);
+  }
 
   legs.sort((a, b) => a.points[0].time - b.points[0].time);
   const trips: Trip[] = [];
-  for (const leg of legs) {
+  for (const leg of fillGaps(legs, fixes)) {
     const start = leg.points[0].time;
     const end = leg.points.at(-1)!.time;
     const last = trips.at(-1);

@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 import { readTimeline, TimelineImportError } from "../src/lib/rewind/timeline";
-import { calendarPosition, DURATION, filmView, FPS, INTRO, odometer, planFilm, position, routeTiles, TRAVEL, viewAt } from "../src/lib/rewind/film";
+import { calendarPosition, counterAt, DURATION, filmView, FPS, INTRO, odometer, planFilm, position, routeTiles, TRAVEL, viewAt } from "../src/lib/rewind/film";
 import { createCamera, unit, type Vec } from "../src/lib/rewind/camera";
 
 const parse = (value: unknown) => readTimeline(new Blob([JSON.stringify(value)]));
@@ -61,11 +61,11 @@ test("Android paths and activities in separate records contribute once, in times
 });
 
 test("iPhone offsets, outlier removal, direct flights and strict 45-minute merge boundary", async () => {
-  const flight = (start: number) => ({
+  const flight = (start: number, from: number, to: number) => ({
     startTime: at(start), endTime: at(start + 60),
-    activity: { start: "geo:0,1", end: "geo:0,6", topCandidate: { type: "flying" } },
+    activity: { start: `geo:0,${from}`, end: `geo:0,${to}`, topCandidate: { type: "flying" } },
   });
-  const trips = await parse([flight(179), flight(74), {
+  const trips = await parse([flight(179, 6, 1), flight(74, 1, 6), {
     startTime: at(0),
     timelinePath: [
       { point: "geo:0,0", durationMinutesOffsetFromStartTime: "0" },
@@ -83,9 +83,9 @@ test("iPhone offsets, outlier removal, direct flights and strict 45-minute merge
 test("Takeout removes dwell jitter, tiny trips and long recording gaps", async () => {
   const trips = await parse({ locations: [
     gps(0, 0), gps(10, 0.1), gps(20, 0.102), gps(40, 0.098), gps(60, 0.1),
-    gps(70, 0.2), gps(150, 5), gps(155, 5.01),
+    gps(70, 0.2), gps(150, 1.4), gps(160, 1.5),
   ].reverse() });
-  assert.deepEqual(trips.map(t => Math.round(t.km * 10)), [111, 111]);
+  assert.deepEqual(trips.map(t => Math.round(t.km * 10)), [111, 111, 111]);
 });
 
 test("Takeout semantic history respects raw paths and legacy millisecond strings", async () => {
@@ -358,7 +358,7 @@ test("repeat flights fan out between the same airports without changing mileage"
   assert.equal(film.km, trips.reduce((sum, trip) => sum + trip.km, 0));
 });
 
-test("a year of hundreds of trips becomes a dozen steady scenes with every kilometre counted", async () => {
+test("a year of hundreds of trips becomes a few steady scenes with every kilometre counted", async () => {
   const places: Record<string, string> = {
     home: "12.97,77.59", office: "12.78,77.7", airport: "13.2,77.71", dubai: "25.25,55.36", singapore: "1.36,103.99",
     delhi: "28.56,77.1", mumbai: "19.09,72.87", tokyo: "35.77,140.39", manila: "14.51,121.02", berlin: "52.36,13.5",
@@ -378,11 +378,12 @@ test("a year of hundreds of trips becomes a dozen steady scenes with every kilom
   const trips = await parse(segments);
   assert.ok(trips.length > 300);
   const film = planFilm(trips, [["Bengaluru", 77.59, 12.97], ["Dubai", 55.3, 25.2], ["Singapore", 103.8, 1.35], ["Delhi", 77.2, 28.6],
-    ["Mumbai", 72.87, 19.07], ["Tokyo", 139.7, 35.7], ["Manila", 121, 14.6], ["Berlin", 13.4, 52.5], ["Seoul", 127, 37.5], ["Bangkok", 100.5, 13.75], ["Copenhagen", 12.57, 55.68]]);
+    ["Mumbai", 72.87, 19.07], ["Tokyo", 139.7495, 35.687], ["Manila", 121, 14.6], ["Berlin", 13.4, 52.5], ["Seoul", 127, 37.5], ["Bangkok", 100.5, 13.75], ["Copenhagen", 12.57, 55.68]]);
   assert.equal(film.home?.name, "Bengaluru");
-  assert.ok(film.beats.length >= 8 && film.beats.length <= 12);
-  assert.ok(film.beats.every(i => film.tracks[i].end - film.tracks[i].start > 0.9));
-  assert.ok(film.chapters.every(chapter => !chapter.label.includes("Bengaluru")), "the airport and office are Home");
+  assert.ok(film.beats.length >= 8 && film.beats.length <= 18);
+  assert.ok(film.beats.every(i => film.tracks[i].end - film.tracks[i].start > 0.65));
+  assert.ok(film.chapters.some(chapter => chapter.label.startsWith("Bengaluru → ")));
+  assert.ok(film.chapters.every(chapter => chapter.label.includes(" → ") && !chapter.label.includes("Home")), `every caption names its cities: ${film.chapters.map(c => c.label).join(" | ")}`);
   assert.equal(position(film, TRAVEL).km, trips.reduce((sum, trip) => sum + trip.km, 0));
 
   let captions = 0, label = "";
@@ -404,6 +405,97 @@ test("a year of hundreds of trips becomes a dozen steady scenes with every kilom
     direction = climb || direction;
     previous = camera;
   }
-  assert.ok(captions <= 12, `${captions} captions`);
+  assert.ok(captions <= 18, `${captions} captions`);
   assert.ok(turns / TRAVEL < 1.6, `camera changes height ${turns} times`);
+});
+
+test("the closing counter shows the page's rounded total with every wheel at rest", async () => {
+  const totals = new Set<number>();
+  for (let i = 0; i < 60; i++) {
+    const film = planFilm(await parse({ locations: [gps(0, 0), gps(30, 5), gps(60, 10 + i * 0.0071)] }));
+    const { wheels } = counterAt(film, DURATION - INTRO);
+    assert.ok(wheels.every(wheel => wheel.roll === 0 && wheel.rush === 0), `stuck mid-turn at ${film.km}`);
+    const shown = Number(wheels.map(wheel => wheel.digit).reverse().join(""));
+    assert.equal(shown, Math.round(film.km));
+    totals.add(shown % 10);
+  }
+  assert.equal(totals.size, 10, "covers every final digit, including 9");
+});
+
+const sgp = [1.36, 103.99], bkk = [13.69, 100.75], mnl = [14.51, 121.02], blr = [12.97, 77.59];
+const ride = (from: number[], to: number[], start: number, end: number, type = "FLYING") => ({
+  startTime: at(start), endTime: at(end), activity: { start: `geo:${from}`, end: `geo:${to}`, topCandidate: { type } },
+});
+const stay = (place: number[], start: number, end: number) => ({
+  timelinePath: Array.from({ length: Math.floor((end - start) / 30) + 1 }, (_, i) => ({ point: `geo:${place}`, time: at(start + i * 30) })),
+});
+const ends = (trips: Awaited<ReturnType<typeof parse>>) => trips.flatMap(trip => trip.legs)
+  .map(leg => [leg.points[0], leg.points.at(-1)!].map(p => [p.lat, p.lon]));
+
+test("a flight Timeline missed is restored from the stays on either side", async () => {
+  const trips = await parse([ride(blr, sgp, 0, 280), stay(sgp, 280, 700), stay(bkk, 1000, 3000), ride(bkk, mnl, 3000, 3190)]);
+  assert.deepEqual(ends(trips), [[blr, sgp], [sgp, bkk], [bkk, mnl]]);
+  const missing = trips.flatMap(trip => trip.legs)[1];
+  assert.ok(missing.flight && Math.abs(missing.km - 1418) < 5);
+  assert.equal(missing.points[1].time, Date.parse(at(1000)), "lands by the first fix in the new city");
+  assert.ok(missing.points[0].time >= Date.parse(at(700)));
+});
+
+test("a flight filed as a car ride survives stale fixes in the air", async () => {
+  const tokyo = [35.77, 140.39];
+  const trips = await parse([ride(blr, tokyo, 0, 600, "IN_PASSENGER_VEHICLE"),
+    { timelinePath: [{ point: `geo:${blr}`, time: at(560) }, { point: `geo:${tokyo}`, time: at(590) }] }]);
+  assert.deepEqual(ends(trips), [[blr, tokyo]]);
+  assert.equal(trips[0].legs[0].flight, true);
+});
+
+test("a flight that lost signal continues to where the traveller reappears", async () => {
+  const frankfurt = [50.04, 8.56], berlin = [52.36, 13.5];
+  const trips = await parse([ride(blr, [15.15, 76.9], 0, 215), stay(frankfurt, 575, 700), ride(frankfurt, berlin, 710, 780)]);
+  assert.deepEqual(ends(trips), [[blr, frankfurt], [frankfurt, berlin]]);
+});
+
+test("a stale fix before landing is forgiven between real stays, but a brief glitch adds no flight", async () => {
+  const bom = [19.09, 72.87], dxb = [25.25, 55.36];
+  const real = await parse([ride(blr, bom, 0, 110), stay(bom, 110, 1000), stay(dxb, 1020, 2000), ride(dxb, blr, 2000, 2240)]);
+  assert.deepEqual(ends(real), [[blr, bom], [bom, dxb], [dxb, blr]]);
+  const glitch = await parse([ride(blr, bom, 0, 110), stay(bom, 110, 1000),
+    ride(dxb, [25.4, 55.5], 1010, 1020, "IN_BUS"), stay(bom, 1030, 2000), ride(bom, blr, 2000, 2110)]);
+  assert.ok(!ends(glitch).some(([from, to]) => String(from) === String(bom) && String(to) === String(dxb)));
+});
+
+test("a featured journey never departs from a city it did not arrive in", async () => {
+  const hop = (i: number, from: number[], to: number[]) => ride(from, to, i * 2000, i * 2000 + 800);
+  const office = [12.78, 77.7], segments = [];
+  let i = 0;
+  for (const [a, b, c] of [[sgp, bkk, mnl], [[25.25, 55.36], [55.95, -3.37], [52.36, 13.5]], [[35.77, 140.39], [37.46, 126.44], [28.56, 77.1]]]) {
+    for (let k = 0; k < 10; k++) segments.push(ride(blr, office, i * 2000, i++ * 2000 + 60, "IN_BUS"), ride(office, blr, i * 2000, i++ * 2000 + 60, "IN_BUS"));
+    segments.push(hop(i++, blr, a), hop(i++, a, b), hop(i++, b, c), hop(i++, c, blr));
+  }
+  const film = planFilm(await parse(segments), [["Bengaluru", 77.59, 12.97]]);
+  assert.ok(film.beats.length < film.tracks.length);
+  film.beats.slice(1).forEach((index, k) => {
+    const [from, to] = [film.tracks[film.beats[k]].points.at(-1)!.v, film.tracks[index].points[0].v];
+    assert.ok(Math.hypot(...from.map((v, axis) => v - to[axis])) < 0.025, `scene ${k + 1} starts somewhere new`);
+  });
+});
+
+test("scenes spread over the year, and every journey starts at home or where the last scene ended", async () => {
+  const at = (month: number, day: number, hour = 0) => new Date(Date.UTC(2026, month, day, hour)).toISOString();
+  const leg = (from: number[], to: number[], month: number, day: number) => ({
+    startTime: at(month, day, 3), endTime: at(month, day, 14), activity: { start: `geo:${from}`, end: `geo:${to}`, topCandidate: { type: "FLYING" } },
+  });
+  const dubai = [25.25, 55.36], edinburgh = [55.95, -3.37], tokyo = [35.77, 140.39], seoul = [37.46, 126.44];
+  const routes: number[][][] = [[dubai, edinburgh], [sgp], [bkk, mnl], [tokyo], [dubai], [seoul], [bkk], [sgp], [dubai], [mnl], [seoul, sgp], [dubai]];
+  const segments = routes.flatMap((stops, month) => [...stops, blr].map((to, i) => leg(i ? stops[i - 1] : blr, to, month, 6 + i * 4)));
+  const film = planFilm(await parse(segments), [["Bengaluru", 77.59, 12.97], ["Dubai", 55.3, 25.2], ["Edinburgh", -3.2, 55.95],
+    ["Tokyo", 139.75, 35.69], ["Seoul", 127, 37.5], ["Singapore", 103.8, 1.35], ["Bangkok", 100.5, 13.75], ["Manila", 121, 14.6]]);
+  assert.ok(film.beats.length < film.tracks.length);
+  const months = new Set(film.beats.map(i => new Date(film.tracks[i].points[0].time).getMonth()));
+  assert.ok(months.size >= 10, `covers ${[...months]}`);
+  film.beats.forEach((index, k) => {
+    if (!k || film.directions[index].leaving) return;
+    assert.equal(film.stops[index].from.name, film.stops[film.beats[k - 1]].to.name);
+  });
+  for (const name of ["Edinburgh", "Manila", "Tokyo", "Seoul"]) assert.ok(film.labels.some(l => l.label === name), name);
 });

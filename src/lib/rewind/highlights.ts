@@ -14,12 +14,20 @@ export function highlights(trips: Trip[], places: Place[]) {
     rows.get(row)!.push(place);
   }
 
+  // Airports sit further out than the places people drive to, so flights
+  // search wider for the city they serve.
+  const airports = new Set(trips.flatMap(trip => trip.legs.filter(leg => leg.flight)
+    .flatMap(leg => [leg.points[0], leg.points.at(-1)!])));
   const matched = new Map<Vertex, Place | undefined>();
   function nearby(point: Vertex) {
     if (matched.has(point)) return matched.get(point);
     // Airports and suburbs take the name people use for the whole city. The
     // index lists cities by population, so its order gives their importance.
-    for (const [from, to, reach] of [[0, 60, 60], [60, 600, 35]]) {
+    // Entries past 7,300 are GeoNames towns, used only as a last resort.
+    const flying = airports.has(point);
+    for (const [from, to, reach] of [
+      [0, 60, 60], [60, 600, flying ? 45 : 35], [600, 1000, flying ? 45 : 20], [1000, 7300, flying ? 25 : 12],
+    ]) {
       let city: Place | undefined, closest = reach;
       for (const place of places.slice(from, to)) {
         if (Math.abs(place[2] - point.lat) > 0.6) continue;
@@ -64,8 +72,8 @@ export function highlights(trips: Trip[], places: Place[]) {
     // Only name recorded leg endpoints, never towns flown over or passed by.
     for (const [i, leg] of trip.legs.entries()) {
       const { leaving, returning } = directions[index][i];
-      const from = leaving ? "Home" : nearby(leg.points[0])?.[0];
-      const to = returning ? "Home" : nearby(leg.points.at(-1)!)?.[0];
+      const from = leaving ? summary.home?.name : nearby(leg.points[0])?.[0];
+      const to = returning ? summary.home?.name : nearby(leg.points.at(-1)!)?.[0];
       for (const name of [from, to]) {
         if (name && name !== stops.at(-1)) stops.push(name);
       }

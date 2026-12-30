@@ -43,7 +43,8 @@ test("Bengaluru → Dubai → Bengaluru counts one destination, with both flight
   assert.equal(film.destinationCount, 1);
   assert.equal(film.countriesAbroad, 1);
   assert.deepEqual(film.top, ["Dubai"]);
-  assert.deepEqual(film.captions.map(c => c.label), ["Home → Dubai", "Dubai → Home"]);
+  assert.deepEqual(film.captions.map(c => c.label), ["Bengaluru → Dubai", "Dubai → Bengaluru"]);
+  assert.deepEqual(film.chapters.map(c => c.label), ["Bengaluru → Dubai", "Dubai → Bengaluru"]);
   assert.equal(film.count, 2);
   assert.equal(film.km, trips[0].km + trips[1].km);
   assert.ok(film.directions[0].leaving && film.directions[1].returning);
@@ -85,4 +86,21 @@ test("seaside airports just off the simplified coastline still belong to their c
   labelCountries(trips, await loadCountries());
   assert.deepEqual(trips.map(trip => [trip.legs[0].points[0].country, trip.legs[0].points.at(-1)!.country]),
     [["IN", "ID"], ["ID", undefined]]);
+});
+
+test("airports take the name of the city they serve, not the nearest town", async () => {
+  const index: Place[] = JSON.parse(readFileSync("public/rewind/places.json", "utf8"));
+  const airports: [string, number, number][] = [
+    ["Edinburgh", -3.3725, 55.95], ["Oslo", 11.1004, 60.1976], ["Stockholm", 17.9238, 59.6498], ["Milan", 8.7231, 45.63],
+    ["London", -0.4543, 51.47], ["San Francisco", -122.379, 37.6213], ["Amsterdam", 4.7683, 52.3105], ["Dubai", 55.3657, 25.2532],
+    ["Delhi", 77.1, 28.5562], ["Panaji", 73.8314, 15.3808], ["Bengaluru", 77.7066, 13.1986],
+  ];
+  const film = planFilm(await itinerary(airports), index);
+  assert.deepEqual([film.stops[0].from.name, ...film.stops.map(stop => stop.to.name)], airports.map(([name]) => name));
+  // The same airport, reached by road.
+  const drive = await readTimeline(new Blob([JSON.stringify([{
+    startTime: Date.UTC(2026, 3, 1), endTime: Date.UTC(2026, 3, 1, 1),
+    activity: { start: "geo:55.95,-3.3725", end: "geo:55.9483,-3.2", topCandidate: { type: "IN_BUS" } },
+  }])]));
+  assert.deepEqual(planFilm(drive, index).stops.map(stop => [stop.from.name, stop.to.name]), [["Edinburgh", "Edinburgh"]]);
 });

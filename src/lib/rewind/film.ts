@@ -81,15 +81,15 @@ export function planFilm(trips: Trip[], index: Place[] = []) {
     }
   }
   const summary = highlights(trips, places);
-  const featured = chooseLegs(tracks, summary);
+  const featured = chooseLegs(tracks, summary, TRAVEL);
   const beats = schedule(tracks, featured, TRAVEL);
   // Featured legs of one trip share a caption, a colour and a running total.
   const chapters: Chapter[] = [];
   beats.forEach((index, i) => {
     const track = tracks[index];
     const { leaving, returning } = summary.directions[index];
-    const from = leaving ? "Home" : summary.stops[index].from.name;
-    const to = returning ? "Home" : summary.stops[index].to.name;
+    const from = leaving ? summary.home?.name : summary.stops[index].from.name;
+    const to = returning ? summary.home?.name : summary.stops[index].to.name;
     let chapter = chapters.at(-1);
     if (!chapter || tracks[beats[i - 1]].trip !== track.trip) {
       chapter = { first: i, from: track.start, color: palette[chapters.length % palette.length], stops: [], label: "", date: track.points[0].time };
@@ -346,20 +346,29 @@ export function odometer(km: number, perFrame: number) {
     const carry = Math.min(0.5, Math.max(1 / 10 ** place, speed * 5));
     return {
       digit: Math.floor(turn) % 10,
-      roll: place ? clamp((lap - 1 + carry) / carry) : perFrame ? lap : 0,
+      roll: place ? clamp((lap - 1 + carry) / carry - 1e-6) : perFrame ? lap : 0,
       rush: ease((speed - 0.2) / 0.25),
     };
   });
 }
 
+// Ease onto a whole kilometre as the counter slows, so no wheel is left part
+// way through a turn and the total matches the page.
+export function counterAt(film: Film, time: number) {
+  const exact = position(film, time).km;
+  const perFrame = Math.max(0, exact - position(film, time - 1 / FPS).km);
+  const km = mix(Math.round(exact), exact, clamp(perFrame / 0.5));
+  return { km, wheels: odometer(km, perFrame) };
+}
+
 // Digits slide through a window with a hard edge, like a real odometer.
 function counter(ctx: Context, film: Film, time: number) {
-  // Settle on the nearest kilometre, matching the caption and the page.
-  const km = position(film, time).km + 0.5;
-  const wheels = odometer(km, km - 0.5 - position(film, time - 1 / FPS).km);
+  const { km, wheels } = counterAt(film, time);
   const wide = 101, comma = 44;
-  // Make room for a new leading digit just before it arrives.
-  const digits = wheels.length + ease((km / 10 ** wheels.length - 0.93) / 0.07);
+  // A new leading 1 rolls in together with the 9 that turns over beside it.
+  const top = wheels.at(-1)!;
+  const incoming = top.digit === 9 ? top.roll : 0;
+  const digits = wheels.length + ease(incoming);
   const span = digits * wide + clamp(digits - 3) * comma + clamp(digits - 6) * comma;
   ctx.save();
   ctx.translate(540, 414);
@@ -390,6 +399,16 @@ function counter(ctx: Context, film: Film, time: number) {
       wheel(Math.floor(spin), spin % 1, x, rush);
     }
   });
+  if (incoming) {
+    ctx.globalAlpha = alpha;
+    if (wheels.length % 3 === 0) {
+      ctx.globalAlpha = alpha * ease(incoming);
+      text(ctx, ",", right - comma / 2, 0, 204, 800);
+      right -= comma;
+    }
+    ctx.globalAlpha = alpha;
+    text(ctx, "1", right - wide / 2, 190 * (1 - incoming * 0.4 - ease(incoming) * 0.6), 204, 800);
+  }
   ctx.restore();
 }
 

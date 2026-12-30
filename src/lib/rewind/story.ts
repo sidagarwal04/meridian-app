@@ -2,18 +2,33 @@ import type { Track } from "./film";
 import type { highlights } from "./highlights";
 
 // A year can hold hundreds of trips, but thirty seconds only has room to show
-// a dozen properly.
-const LIMIT = 12;
+// a limited number properly.
 const LEAD = 0.25;
 const TAIL = 0.6;
-const HOLD = 0.38;
-const LEAP = 0.8;
-const SHORTEST = 0.95;
+const HOLD = 0.3;
+const SHORTEST = 0.68;
+const COMFORTABLE = 1;
+const DAY = 86_400_000;
 
-// Pick whole journeys, from leaving home to coming back, so the story stays
-// continuous. Distance matters, and so does going somewhere new.
-export function chooseLegs(tracks: Track[], { directions, stops }: Pick<ReturnType<typeof highlights>, "directions" | "stops">) {
-  if (tracks.length <= LIMIT) return tracks.map((_, i) => i);
+// Between scenes, pause briefly at a stop, or glide to a new starting point
+// with more time the further away it is.
+function pauseBetween(a: Track, b: Track) {
+  const from = a.points.at(-1)!.v, to = b.points[0].v;
+  const gap = Math.hypot(from[0] - to[0], from[1] - to[1], from[2] - to[2]);
+  return gap > 0.04 ? 0.5 + 0.35 * Math.min(1, gap) : HOLD;
+}
+
+// Pick journeys that start at home and run on without a break, spread over
+// the year. Distance matters, and so does going somewhere new.
+export function chooseLegs(
+  tracks: Track[],
+  { directions, stops, home }: Pick<ReturnType<typeof highlights>, "directions" | "stops" | "home">,
+  seconds: number,
+) {
+  const all = tracks.map((_, i) => i);
+  const fits = (legs: number[], pace: number) => LEAD + TAIL + legs.length * pace
+    + legs.slice(1).reduce((sum, leg, i) => sum + pauseBetween(tracks[legs[i]], tracks[leg]), 0) <= seconds;
+  if (fits(all, COMFORTABLE)) return all;
   const hasHome = directions.some(d => d.leaving || d.returning);
   const journeys: number[][] = [];
   let open = false;
@@ -25,36 +40,74 @@ export function chooseLegs(tracks: Track[], { directions, stops }: Pick<ReturnTy
     open = hasHome && !returning && (open || leaving);
   });
   const seen = new Set<string>();
-  const ranked = journeys.map(legs => {
+  const candidates = journeys.flatMap(legs => {
     const longest = Math.max(...legs.map(i => tracks[i].km));
-    let fresh = 0;
-    for (const i of legs) {
-      const { name } = stops[i].to;
-      if (!name || directions[i].returning || seen.has(name)) continue;
+    // Leave out airport transfers and day trips, but never a leg that moves the
+    // story to another city: nobody should depart from somewhere they never reached.
+    const full = legs.filter(i => tracks[i].km >= Math.min(150, Math.max(20, longest * 0.12))
+      && !(stops[i].from.name && stops[i].from.name === stops[i].to.name));
+    if (!full.length) return [];
+    const origin = tracks[full[0]].points[0].v;
+    let fresh = 0, last = -1, furthest = 0, reach = 0, abroad = false;
+    full.forEach((leg, k) => {
+      const { name, country } = stops[leg].to;
+      const domestic = Boolean(country && country === home?.country);
+      if (!directions[leg].returning && !domestic) abroad = true;
+      const v = tracks[leg].points.at(-1)!.v;
+      const away = Math.hypot(v[0] - origin[0], v[1] - origin[1], v[2] - origin[2]);
+      if (away > reach) [reach, furthest] = [away, k];
+      if (!name || directions[leg].returning || seen.has(name) || tracks[leg].km <= 100) return;
       seen.add(name);
-      if (tracks[i].km > 100) fresh++;
-    }
-    // Leave out airport transfers and day trips within a longer journey.
-    const main = legs.filter(i => tracks[i].km >= Math.max(20, longest * 0.12))
-      .sort((a, b) => tracks[b].km - tracks[a].km).slice(0, 5);
-    return { main, score: Math.sqrt(longest) * (1 + 0.6 * Math.min(3, fresh)) };
-  }).filter(journey => journey.main.length).sort((a, b) => b.score - a.score);
-  const chosen: number[] = [];
-  for (const { main } of ranked) {
-    if (chosen.length + main.length <= LIMIT) chosen.push(...main);
+      // A new country is the bigger story, but a new city at home still counts.
+      fresh += domestic ? 0.35 : 1;
+      if (!domestic) last = k;
+    });
+    const start = tracks[full[0]].points[0].time, end = tracks[full.at(-1)!].points.at(-1)!.time;
+    return [{
+      full, start, end, month: new Date(start).getMonth(),
+      // End on the last new place, or else the furthest one; then glide home.
+      short: hasHome ? full.slice(0, (last < 0 ? furthest : last) + 1) : full,
+      score: Math.sqrt(longest) * (1 + 0.6 * Math.min(3, fresh)) * (abroad ? 1 : 0.5)
+        * (!hasHome || directions[full[0]].leaving ? 1 : 0.2),
+    }];
+  });
+  type Journey = typeof candidates[number];
+  const chosen: Journey[] = [];
+  let legs: number[] = [];
+  // Repeatedly take the best journey, valuing it less when the film already
+  // has something from the same part of the year.
+  const worth = (journey: Journey) => {
+    const quiet = Math.min(30, ...chosen.map(c => Math.max(c.start - journey.end, journey.start - c.end) / DAY));
+    const newMonth = chosen.every(c => c.month !== journey.month);
+    return journey.score * Math.max(newMonth ? 0.9 : 0.05, quiet / 30);
+  };
+  const months = new Set<number>();
+  for (let pool = candidates; pool.length;) {
+    const best = pool.reduce((a, b) => worth(b) > worth(a) ? b : a);
+    pool = pool.filter(journey => journey !== best);
+    const next = [...legs, ...best.short].sort((a, b) => a - b);
+    // Move briskly to reach another month, but don't rush just to add more.
+    if (!fits(next, months.has(best.month) ? COMFORTABLE : SHORTEST)) continue;
+    chosen.push(best);
+    months.add(best.month);
+    legs = next;
   }
-  if (!chosen.length) chosen.push(...tracks.map((_, i) => i).sort((a, b) => tracks[b].km - tracks[a].km).slice(0, LIMIT));
-  return chosen.sort((a, b) => a - b);
+  // With time to spare, show whole journeys, including the way home.
+  for (const { full, short } of [...chosen].sort((a, b) => b.score - a.score)) {
+    const next = [...legs, ...full.slice(short.length)].sort((a, b) => a - b);
+    if (fits(next, COMFORTABLE)) legs = next;
+  }
+  if (legs.length) return legs;
+  const longest = [...all].sort((a, b) => tracks[b].km - tracks[a].km);
+  let count = 1;
+  while (count < longest.length && fits(longest.slice(0, count + 1).sort((a, b) => a - b), SHORTEST)) count++;
+  return longest.slice(0, count).sort((a, b) => a - b);
 }
 
 // Give each featured leg time to be read, then spread the quieter ones over
 // the pauses between them, in the order they happened.
 export function schedule(tracks: Track[], featured: number[], seconds: number) {
-  const gaps = featured.map((index, i) => {
-    if (!i) return LEAD;
-    const a = tracks[featured[i - 1]].points.at(-1)!.v, b = tracks[index].points[0].v;
-    return Math.hypot(a[0] - b[0], a[1] - b[1], a[2] - b[2]) > 0.04 ? LEAP : HOLD;
-  });
+  const gaps = featured.map((index, i) => i ? pauseBetween(tracks[featured[i - 1]], tracks[index]) : LEAD);
   const moving = seconds - TAIL - gaps.reduce((a, b) => a + b, 0);
   const least = Math.min(SHORTEST, moving / featured.length);
   const weights = featured.map(i => tracks[i].km ** 0.4);
