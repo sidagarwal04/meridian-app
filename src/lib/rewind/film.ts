@@ -11,8 +11,8 @@ import { homeBadge } from "./home";
 import type { Trip } from "./timeline";
 
 export const DURATION = 30;
-export const INTRO = 4.5;
-export const TRAVEL = 22;
+export const INTRO = 4.3;
+export const TRAVEL = 22.9;
 export const FPS = 30;
 export const WIDTH = 1080;
 export const HEIGHT = 1920;

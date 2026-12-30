@@ -497,5 +497,25 @@ test("scenes spread over the year, and every journey starts at home or where the
     if (!k || film.directions[index].leaving) return;
     assert.equal(film.stops[index].from.name, film.stops[film.beats[k - 1]].to.name);
   });
+  const landings = film.beats.filter(i => film.directions[i].returning);
+  assert.ok(landings.length >= 3, `${landings.length} landings at home`);
+  assert.equal(landings.at(-1), film.beats.at(-1), "the year ends at home");
   for (const name of ["Edinburgh", "Manila", "Tokyo", "Seoul"]) assert.ok(film.labels.some(l => l.label === name), name);
+});
+
+test("the way home skips a side trip that came back to the same city", async () => {
+  const day = 1440, delhi = [28.56, 77.1], dausa = [26.89, 76.33], far = [[25.25, 55.36], sgp, bkk, mnl, [35.77, 140.39], [37.46, 126.44]];
+  const segments = far.flatMap((place, i) => [ride(blr, place, i * 40 * day, i * 40 * day + 700), ride(place, blr, (i * 40 + 5) * day, (i * 40 + 5) * day + 700)]);
+  const t = 300 * day;
+  segments.push(ride(blr, delhi, t, t + 170), ride(delhi, dausa, t + 2 * day, t + 2 * day + 240, "IN_BUS"),
+    ride(dausa, delhi, t + 4 * day, t + 4 * day + 240, "IN_BUS"), ride(delhi, blr, t + 9 * day, t + 9 * day + 170));
+  // Enough everyday travel that the film has to choose.
+  for (let i = 0; i < 20; i++) segments.push(ride(blr, [12.78, 77.5], (10 + i) * day, (10 + i) * day + 60, "IN_BUS"), ride([12.78, 77.5], blr, (10 + i) * day + 600, (10 + i) * day + 660, "IN_BUS"));
+  const trips = await parse(segments);
+  for (const { points } of trips.flatMap(trip => trip.legs)) {
+    for (const p of [points[0], points.at(-1)!]) p.country = p.lon > 70 && p.lon < 90 ? "IN" : "XX";
+  }
+  const film = planFilm(trips, [["Bengaluru", 77.59, 12.97], ["Delhi", 77.2, 28.6], ["Dausa", 76.33, 26.89]]);
+  const scenes = film.beats.slice(-2).map(i => [film.stops[i].from.name, film.stops[i].to.name]);
+  assert.deepEqual(scenes, [["Bengaluru", "Delhi"], ["Delhi", "Bengaluru"]]);
 });

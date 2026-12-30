@@ -5,8 +5,11 @@ import type { highlights } from "./highlights";
 // a limited number properly.
 const LEAD = 0.25;
 const TAIL = 0.6;
-const HOLD = 0.3;
-const SHORTEST = 0.68;
+const HOLD = 0.25;
+const SHORTEST = 0.66;
+// Time kept back from new departures, so some journeys can also land at home.
+const HOMECOMING = 2.7;
+const LANDINGS = 3;
 const COMFORTABLE = 1;
 const DAY = 86_400_000;
 
@@ -15,7 +18,7 @@ const DAY = 86_400_000;
 function pauseBetween(a: Track, b: Track) {
   const from = a.points.at(-1)!.v, to = b.points[0].v;
   const gap = Math.hypot(from[0] - to[0], from[1] - to[1], from[2] - to[2]);
-  return gap > 0.04 ? 0.5 + 0.35 * Math.min(1, gap) : HOLD;
+  return gap > 0.04 ? 0.48 + 0.35 * Math.min(1, gap) : HOLD;
 }
 
 // Pick journeys that start at home and run on without a break, spread over
@@ -26,7 +29,7 @@ export function chooseLegs(
   seconds: number,
 ) {
   const all = tracks.map((_, i) => i);
-  const fits = (legs: number[], pace: number) => LEAD + TAIL + legs.length * pace
+  const fits = (legs: number[], pace: number, reserve = 0) => reserve + LEAD + TAIL + legs.length * pace
     + legs.slice(1).reduce((sum, leg, i) => sum + pauseBetween(tracks[legs[i]], tracks[leg]), 0) <= seconds;
   if (fits(all, COMFORTABLE)) return all;
   const hasHome = directions.some(d => d.leaving || d.returning);
@@ -62,11 +65,22 @@ export function chooseLegs(
       fresh += domestic ? 0.35 : 1;
       if (!domestic) last = k;
     });
+    // End on the last new place, or else the furthest one.
+    const short = hasHome ? full.slice(0, (last < 0 ? furthest : last) + 1) : full;
+    // For the way back, skip side trips that return to the same city.
+    const homeward: number[] = [];
+    for (let k = short.length, here = tracks[short.at(-1)!]; k < full.length; k++) {
+      for (let later = full.length - 1; later > k; later--) {
+        if (pauseBetween(here, tracks[full[later]]) !== HOLD) continue;
+        k = later;
+        break;
+      }
+      homeward.push(full[k]);
+      here = tracks[full[k]];
+    }
     const start = tracks[full[0]].points[0].time, end = tracks[full.at(-1)!].points.at(-1)!.time;
     return [{
-      full, start, end, month: new Date(start).getMonth(),
-      // End on the last new place, or else the furthest one; then glide home.
-      short: hasHome ? full.slice(0, (last < 0 ? furthest : last) + 1) : full,
+      homeward, short, start, end, month: new Date(start).getMonth(),
       score: Math.sqrt(longest) * (1 + 0.6 * Math.min(3, fresh)) * (abroad ? 1 : 0.5)
         * (!hasHome || directions[full[0]].leaving ? 1 : 0.2),
     }];
@@ -87,14 +101,32 @@ export function chooseLegs(
     pool = pool.filter(journey => journey !== best);
     const next = [...legs, ...best.short].sort((a, b) => a - b);
     // Move briskly to reach another month, but don't rush just to add more.
-    if (!fits(next, months.has(best.month) ? COMFORTABLE : SHORTEST)) continue;
+    if (!fits(next, months.has(best.month) ? COMFORTABLE : SHORTEST, hasHome ? HOMECOMING : 0)) continue;
     chosen.push(best);
     months.add(best.month);
     legs = next;
   }
-  // With time to spare, show whole journeys, including the way home.
-  for (const { full, short } of [...chosen].sort((a, b) => b.score - a.score)) {
-    const next = [...legs, ...full.slice(short.length)].sort((a, b) => a - b);
+  // Land back home a few times: at the end of the last journey, then wherever
+  // the film has gone longest without a return, preferring direct ones.
+  const landed = new Set<Journey>();
+  const returns = (journey: Journey) => journey.homeward.length > 0 && directions[journey.homeward.at(-1)!].returning;
+  const finale = chosen.reduce<Journey | undefined>((a, b) => !a || b.start > a.start ? b : a, undefined);
+  for (let pool = hasHome ? chosen.filter(returns) : []; pool.length && landed.size < LANDINGS;) {
+    const need = (journey: Journey) => {
+      if (journey === finale) return Infinity;
+      const apart = Math.min(120, ...[...landed].map(other => Math.abs(other.end - journey.end) / DAY));
+      return apart / journey.homeward.length ** 0.5;
+    };
+    const best = pool.reduce((a, b) => need(b) > need(a) ? b : a);
+    pool = pool.filter(journey => journey !== best);
+    const next = [...legs, ...best.homeward].sort((a, b) => a - b);
+    if (!fits(next, SHORTEST)) continue;
+    landed.add(best);
+    legs = next;
+  }
+  // With time to spare, show the other journeys whole too.
+  for (const { homeward } of chosen.filter(journey => !landed.has(journey)).sort((a, b) => b.score - a.score)) {
+    const next = [...legs, ...homeward].sort((a, b) => a - b);
     if (fits(next, COMFORTABLE)) legs = next;
   }
   if (legs.length) return legs;
