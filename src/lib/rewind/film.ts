@@ -659,6 +659,40 @@ function ripples(ctx: Context, at: Vec, camera: Camera, color: string, age: numb
   ctx.restore();
 }
 
+// Names for the closing frame. A city that sits on top of another one is
+// shifted until its label is clear, so a stop beside a busier neighbour is
+// still named. Home comes first and each city is kept once.
+export function closingLabels(
+  labels: Stop[],
+  project: (v: Vec) => { x: number; y: number; visible: boolean },
+) {
+  const chosen: Stop[] = [];
+  for (const stop of [...labels].sort((a, b) => Number(b.home) - Number(a.home))) {
+    if (chosen.length === 9 || chosen.some(other => other.label === stop.label)) continue;
+    chosen.push(stop);
+  }
+  const placed: { stop: Stop; x: number; y: number }[] = [];
+  const half = (stop: Stop) => stop.label.length * 9.5 + 38;
+  const clashes = (x: number, y: number, stop: Stop) => placed.some(other =>
+    Math.abs(x - other.x) < half(stop) + half(other.stop) && Math.abs(y - other.y) < 78);
+  const shifts: [number, number][] = [[0, 0], [0, 110], [0, -110], [210, 36], [-210, 36], [0, 210], [0, -210]];
+  for (const stop of chosen) {
+    const p = project(stop.at);
+    if (!p.visible) continue;
+    let at: { x: number; y: number } | undefined;
+    for (const [dx, dy] of shifts) {
+      const x = p.x + dx, y = p.y + dy;
+      if ((dx || dy) && (y - 74 < 660 || y - 74 > 1340 || x < 90 || x > 990)) continue;
+      if (!clashes(x, y, stop)) { at = { x, y }; break; }
+    }
+    placed.push({ stop, ...(at ?? { x: p.x, y: p.y }) });
+  }
+  return placed.map(({ stop, x, y }) => {
+    const p = project(stop.at);
+    return { stop, x: x - p.x, y: y - p.y };
+  });
+}
+
 // The same figures on the page and at the end of the film. Everyday trips
 // count only towards the distance, unless there is nothing else to show.
 export function travelStats(film: Film) {
@@ -670,24 +704,30 @@ export function travelStats(film: Film) {
   return stats.map(([value, one, many]) => ({ value, label: value === 1 ? one : many }));
 }
 
-function placeLabel(ctx: Context, p: Dot, stop: Stop, flag: ReturnType<typeof createFlag>, time: number, alpha: number) {
+function placeLabel(
+  ctx: Context, p: Dot, stop: Stop, flag: ReturnType<typeof createFlag>, time: number, alpha: number,
+  shift = { x: 0, y: 0 },
+) {
   ctx.save();
   ctx.globalAlpha *= alpha;
+  titleStyle(ctx);
+  ctx.font = `700 42px ${FONT}`;
+  const room = flag ? 58 : 0;
+  const half = (ctx.measureText(stop.label).width + room) / 2;
+  const anchorX = p.x + shift.x;
+  const anchorY = p.y + shift.y;
+  const x = Math.min(WIDTH - half - 24, Math.max(half + 24, anchorX));
   ctx.strokeStyle = "#ffffffc0";
   ctx.lineWidth = 2.5;
   ctx.beginPath();
   ctx.moveTo(p.x, p.y - 8);
-  ctx.lineTo(p.x, p.y - 62);
+  // An unshifted label keeps its upright stem. A shifted one leads to the city.
+  ctx.lineTo(shift.x || shift.y ? x : p.x, anchorY - 62);
   ctx.stroke();
-  titleStyle(ctx);
   ctx.shadowBlur = 9;
   ctx.shadowOffsetY = 2;
-  ctx.font = `700 42px ${FONT}`;
-  const room = flag ? 58 : 0;
-  const half = (ctx.measureText(stop.label).width + room) / 2;
-  const x = Math.min(WIDTH - half - 24, Math.max(half + 24, p.x));
-  text(ctx, stop.label, x + room / 2, p.y - 74, 42);
-  if (room) ctx.drawImage(flag!.frame(time), x - half, p.y - 111, 48, 45);
+  text(ctx, stop.label, x + room / 2, anchorY - 74, 42);
+  if (room) ctx.drawImage(flag!.frame(time), x - half, anchorY - 111, 48, 45);
   ctx.restore();
 }
 
@@ -763,17 +803,8 @@ export function createRenderer(film: Film, atlas: Atlas) {
 
   // Choose the closing labels once, from the final framing, so they don't
   // swap places while the camera is still moving.
-  const closing: Stop[] = [];
   const wide = createCamera(film.overview);
-  const halfWidth = (stop: Stop) => stop.label.length * 9.5 + 38; // text plus flag
-  for (const stop of [...film.labels].sort((a, b) => Number(b.home) - Number(a.home))) {
-    const p = wide.project(rest(stop.at));
-    if (closing.length === 9 || closing.some(other => {
-      const q = wide.project(rest(other.at));
-      return other.label === stop.label || (Math.abs(p.x - q.x) < halfWidth(stop) + halfWidth(other) && Math.abs(p.y - q.y) < 62);
-    })) continue;
-    closing.push(stop);
-  }
+  const closing = closingLabels(film.labels, v => wide.project(rest(v)));
 
   // Average a few moments of a fast move, like a camera shutter would.
   function terrain(ctx: Context, camera: Camera, seconds: number) {
@@ -884,10 +915,10 @@ export function createRenderer(film: Film, atlas: Atlas) {
         if (clear) placeLabel(ctx, q, stop, flagOf(stop), time + 2, alpha * clear);
       }
       const names = ease((time - TRAVEL - 1.25) / 0.45);
-      for (const stop of names ? closing : []) {
+      for (const { stop, x, y } of names ? closing : []) {
         const q = camera.project(rest(stop.at));
-        const clear = ease((q.y - 610) / 70);
-        if (q.visible && clear) placeLabel(ctx, q, stop, flagOf(stop), time + 2, names * clear);
+        const clear = ease((q.y - 610) / 70) * ease((1400 - (q.y + y)) / 80);
+        if (q.visible && clear) placeLabel(ctx, q, stop, flagOf(stop), time + 2, names * clear, { x, y });
       }
     }
 
