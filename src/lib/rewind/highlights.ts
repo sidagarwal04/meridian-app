@@ -67,6 +67,20 @@ export function highlights(trips: Trip[], places: Place[]) {
     }));
     return { from, to };
   }));
+  // Unique cities away from home. Driving around one city is a single visit,
+  // and a place passed through in under two hours doesn't count as visited.
+  const legs = trips.flatMap(trip => trip.legs);
+  const visited = new Set<string>();
+  for (let i = 0; i < legs.length;) {
+    const { name } = stops[i].to;
+    let next = i + 1;
+    while (next < legs.length && stops[next].to.name === name) next++;
+    const left = next < legs.length ? legs[next].points[0].time : Infinity;
+    if (name && name !== summary.home?.name && left - legs[i].points.at(-1)!.time >= 2 * 3_600_000) visited.add(name);
+    i = next;
+  }
+  // Timeline sometimes files a short taxi or hop as a flight.
+  const flightCount = legs.filter(leg => leg.flight && leg.km >= 50).length;
   const captions = trips.map((trip, index) => {
     const stops: string[] = [];
     // Only name recorded leg endpoints, never towns flown over or passed by.
@@ -89,5 +103,5 @@ export function highlights(trips: Trip[], places: Place[]) {
   });
   // Without a recurring base, retain the neutral "Top locations" recap.
   const top = summary.home ? summary.top : [...visits].sort((a, b) => b[1] - a[1]).slice(0, 3).map(([name]) => name);
-  return { captions, ...summary, top, stops, directions: directions.flat() };
+  return { captions, ...summary, top, stops, cityCount: visited.size, flightCount, directions: directions.flat() };
 }

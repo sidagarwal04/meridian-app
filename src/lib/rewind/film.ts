@@ -631,10 +631,15 @@ function ripples(ctx: Context, at: Vec, camera: Camera, color: string, age: numb
   ctx.restore();
 }
 
-export function destinationSummary(film: Film) {
-  const { destinationCount: count, countriesAbroad: abroad } = film;
-  const destinations = `${count} ${count === 1 ? "destination" : "destinations"}`;
-  return abroad ? `${destinations} · ${abroad} ${abroad === 1 ? "country" : "countries"} abroad` : destinations;
+// The same figures on the page and at the end of the film. Everyday trips
+// count only towards the distance, unless there is nothing else to show.
+export function travelStats(film: Film) {
+  const stats: [number, string, string][] = [];
+  if (film.cityCount) stats.push([film.cityCount, "city", "cities"]);
+  else stats.push([film.count, "trip", "trips"]);
+  if (film.flightCount) stats.push([film.flightCount, "flight", "flights"]);
+  if (film.countriesAbroad) stats.push([film.countriesAbroad, "country abroad", "countries abroad"]);
+  return stats.map(([value, one, many]) => ({ value, label: value === 1 ? one : many }));
 }
 
 function placeLabel(ctx: Context, p: Dot, stop: Stop, flag: ReturnType<typeof createFlag>, time: number, alpha: number) {
@@ -660,19 +665,15 @@ function placeLabel(ctx: Context, p: Dot, stop: Stop, flag: ReturnType<typeof cr
 
 function statistics(ctx: Context, film: Film, alpha: number) {
   if (!alpha) return;
-  const flights = film.tracks.filter(track => track.flight).length;
-  const stats: [number, string, string][] = [[film.count, "trip", "trips"]];
-  if (flights) stats.push([flights, "flight", "flights"]);
-  if (film.countriesAbroad) stats.push([film.countriesAbroad, "country abroad", "countries abroad"]);
-  else if (film.destinationCount) stats.push([film.destinationCount, "place", "places"]);
+  const stats = travelStats(film);
   ctx.save();
   titleStyle(ctx);
-  stats.forEach(([value, one, many], i) => {
+  stats.forEach(({ value, label }, i) => {
     const x = 540 + (i - (stats.length - 1) / 2) * 250;
     const show = clamp(alpha * 1.5 - i * 0.2);
     ctx.globalAlpha = show;
     text(ctx, number.format(value), x, 1478 + 20 * (1 - show), 116, 800);
-    text(ctx, value === 1 ? one : many, x, 1528 + 20 * (1 - show), 44, 600);
+    text(ctx, label, x, 1528 + 20 * (1 - show), 44, 600);
   });
   ctx.restore();
 }

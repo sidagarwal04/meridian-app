@@ -4,7 +4,7 @@ import { useEffect, useMemo, useRef, useState } from "react";
 import "@fontsource/barlow-condensed/latin-600.css";
 import "@fontsource/barlow-condensed/latin-700.css";
 import "@fontsource/barlow-condensed/latin-800.css";
-import { createIntro, createRenderer, destinationSummary, DURATION, FPS, planFilm, routeTiles, type Atlas, type Film } from "@/lib/rewind/film";
+import { createIntro, createRenderer, DURATION, FPS, planFilm, routeTiles, travelStats, type Atlas, type Film } from "@/lib/rewind/film";
 import { createFlag } from "@/lib/rewind/flag";
 import { homeBadge } from "@/lib/rewind/home";
 import { TILE_COLS, TILE_ROWS } from "@/lib/rewind/globe";
@@ -126,7 +126,7 @@ function Recap({ film, atlas, reset }: { film: Film; atlas: Atlas; reset: () => 
     <>
       <div className={styles.summary}>
         <strong>{Math.round(film.km).toLocaleString()} km</strong>
-        <span>{film.count.toLocaleString()} {film.count === 1 ? "trip" : "trips"} · {film.years}</span>
+        <span>{film.years}</span>
       </div>
       <div className={styles.journey}>
         {film.home && (
@@ -135,7 +135,7 @@ function Recap({ film, atlas, reset }: { film: Film; atlas: Atlas; reset: () => 
             <span>Home base</span> {film.home.name}
           </strong>
         )}
-        {film.destinationCount > 0 && <span>{destinationSummary(film)}</span>}
+        <span>{travelStats(film).map(({ value, label }) => `${value.toLocaleString()} ${label}`).join(" · ")}</span>
         <span className={styles.note}>Review your journey before sharing.</span>
       </div>
       {progress !== null ? (

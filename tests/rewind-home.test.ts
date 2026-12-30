@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import test from "node:test";
 import { labelCountries } from "../src/lib/rewind/countries";
-import { planFilm } from "../src/lib/rewind/film";
+import { planFilm, travelStats } from "../src/lib/rewind/film";
 import { homeBadge, type Place } from "../src/lib/rewind/home";
 import { readTimeline } from "../src/lib/rewind/timeline";
 import { loadCountries } from "../src/lib/world";
@@ -103,4 +103,25 @@ test("airports take the name of the city they serve, not the nearest town", asyn
     activity: { start: "geo:55.95,-3.3725", end: "geo:55.9483,-3.2", topCandidate: { type: "IN_BUS" } },
   }])]));
   assert.deepEqual(planFilm(drive, index).stops.map(stop => [stop.from.name, stop.to.name]), [["Edinburgh", "Edinburgh"]]);
+});
+
+test("the recap counts unique cities, clubbing everyday drives and ignoring brief stops", async () => {
+  const hour = 3_600_000, start = Date.UTC(2026, 3, 1);
+  const drive = (from: Place, to: Place, at: number, hours: number, type = "IN_BUS") => ({
+    startTime: start + at * hour, endTime: start + (at + hours) * hour,
+    activity: { start: `geo:${from[2]},${from[1]}`, end: `geo:${to[2]},${to[1]}`, topCandidate: { type } },
+  });
+  const office: Place = ["Office", 77.7, 12.9], marina: Place = ["Marina", 55.14, 25.08], mysuru: Place = ["Mysuru", 76.65, 12.3];
+  const segments = [];
+  for (let day = 0; day < 20; day++) segments.push(drive(blr, office, day * 24, 1), drive(office, blr, day * 24 + 10, 1));
+  // Half an hour in Mysuru, then two stays in Dubai with drives around it.
+  segments.push(drive(blr, mysuru, 480, 3), drive(mysuru, blr, 483.8, 3));
+  for (const day of [25, 40]) {
+    segments.push(drive(blr, dxb, day * 24, 4, "FLYING"), drive(dxb, marina, day * 24 + 6, 1), drive(marina, dxb, day * 24 + 12, 1), drive(dxb, blr, day * 24 + 30, 4, "FLYING"));
+  }
+  const trips = await readTimeline(new Blob([JSON.stringify(segments)]));
+  const film = planFilm(trips, [...cities, mysuru]);
+  assert.ok(film.count > 40);
+  assert.deepEqual(travelStats(film).slice(0, 2), [{ value: 1, label: "city" }, { value: 4, label: "flights" }]);
+  assert.equal(film.km, trips.reduce((sum, trip) => sum + trip.km, 0), "everyday drives still count towards the distance");
 });
